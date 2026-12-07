@@ -1,0 +1,364 @@
+# SyncSpace — REST API (v1)
+
+| | |
+|---|---|
+| Status | Design for MVP (M1–M5) |
+| Version | 1.0 (2026-12-07) |
+| Related | [ADR 0003](../adr/0003-rest-api-and-zod-contracts.md) · [Permissions](../security/PERMISSIONS.md) · [Schema](../database/SCHEMA.md) · [Realtime protocol](REALTIME_PROTOCOL.md) |
+
+## 1. Conventions
+
+- **Base path**: `/api/v1`. Authentication endpoints are served by Better Auth
+  under `/api/auth` (§3) and are not versioned by SyncSpace.
+- **Format**: JSON, UTF-8, camelCase properties. Requests with a body must send
+  `Content-Type: application/json`. Timestamps are ISO 8601 UTC strings. IDs
+  are UUID strings. Sequences are JSON numbers (safe up to 2^53).
+- **Contracts**: every request and response below is a Zod schema in
+  `@syncspace/contracts`. Unknown request properties are rejected.
+- **Authentication**: the Better Auth session cookie. "Session" in the tables
+  below means a valid session is required; otherwise `401 UNAUTHENTICATED`.
+- **CSRF**: every `POST`, `PATCH`, `PUT` and `DELETE` must carry an `Origin`
+  header equal to the application origin, otherwise `403 CSRF_REJECTED`.
+- **Authorization**: the "Permission" column names the check performed by
+  `@syncspace/authz`. Every name appears in
+  [PERMISSIONS.md](../security/PERMISSIONS.md).
+- **Caching**: every response carries `Cache-Control: private, no-store`.
+- **Request ID**: every response carries `X-Request-Id`; it is also in error
+  bodies and logs.
+
+### 1.1 Success envelope
+
+```json
+{ "data": { } }
+```
+
+Lists:
+
+```json
+{ "data": [ ], "page": { "nextCursor": "b3BhcXVl" } }
+```
+
+### 1.2 Pagination
+
+Cursor (keyset) pagination. Query parameters: `limit` (default 50, max 100) and
+`cursor` (opaque string from the previous page's `page.nextCursor`).
+`nextCursor` is `null` on the last page. Message history uses explicit sequence
+parameters instead (§4.6). Endpoints marked "unpaged" return the full set and
+are bounded by a hard product limit stated on the endpoint.
+
+### 1.3 Errors
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_FAILED",
+    "message": "Request body is invalid.",
+    "requestId": "0193a5b2-7c1e-7a10-9f6b-2f1d3c4b5a69",
+    "details": { "fields": { "name": "Must be between 1 and 80 characters." } }
+  }
+}
+```
+
+| HTTP | `code` | Meaning |
+|---|---|---|
+| 400 | `BAD_REQUEST` | Malformed JSON, wrong content type |
+| 401 | `UNAUTHENTICATED` | No valid session |
+| 403 | `FORBIDDEN` | Visible resource, missing permission |
+| 403 | `CSRF_REJECTED` | Missing or foreign `Origin` |
+| 404 | `NOT_FOUND` | Unknown ID, soft-deleted resource, or a resource outside the caller's view (other tenant, private conversation, restricted document) |
+| 409 | `CONFLICT` | Generic state conflict |
+| 409 | `NAME_TAKEN` | Slug or channel name already used |
+| 409 | `ALREADY_MEMBER` | Target is already a member |
+| 409 | `LAST_OWNER` | Would leave an organization or workspace without an owner |
+| 409 | `LAST_MANAGER` | Would leave a document without a manager |
+| 409 | `CONVERSATION_ARCHIVED` | Write to an archived conversation |
+| 409 | `DEFAULT_CHANNEL` | Archive, delete or leave attempted on the default channel |
+| 409 | `SYNC_RESET_REQUIRED` | Resync range too large; reload from the newest page |
+| 409 | `LIMIT_REACHED` | A product limit was hit (`details.limit` names it) |
+| 410 | `INVITATION_INVALID` | Invitation unknown, expired, revoked or exhausted (deliberately not distinguished) |
+| 413 | `PAYLOAD_TOO_LARGE` | Body over 64 KiB |
+| 422 | `VALIDATION_FAILED` | Schema validation failed; `details.fields` lists problems |
+| 429 | `RATE_LIMITED` | See §6; `Retry-After` header set |
+| 500 | `INTERNAL` | Unexpected error; no details leaked |
+| 503 | `UNAVAILABLE` | Dependency down (for example Redis for tickets) |
+
+Every endpoint can return `400`, `401`, `413`, `422`, `429`, `500`. The
+"Errors" column lists the additional, endpoint-specific codes.
+
+## 2. Resource shapes
+
+```jsonc
+// User (email only where noted)
+{ "id": "uuid", "name": "Mei Tanaka", "image": null }
+
+// Organization
+{ "id": "uuid", "name": "Acme", "slug": "acme", "role": "owner", "createdAt": "…" }
+
+// Workspace
+{ "id": "uuid", "organizationId": "uuid", "name": "Design", "slug": "design",
+  "role": "member", "createdAt": "…" }
+
+// WorkspaceMember
+{ "user": { "id": "uuid", "name": "Mei Tanaka", "image": null, "email": "mei@example.test" },
+  "role": "member", "joinedAt": "…" }            // email: owners and admins only
+
+// Invitation
+{ "id": "uuid", "role": "guest", "channelIds": ["uuid"], "expiresAt": "…",
+  "maxUses": 1, "useCount": 0, "revokedAt": null,
+  "createdBy": "uuid", "createdAt": "…" }
+
+// Conversation
+{ "id": "uuid", "workspaceId": "uuid", "kind": "channel", "visibility": "public",
+  "name": "launch", "topic": "Q1 launch", "isDefault": false,
+  "participantIds": null,                           // dm and group_dm: user IDs
+  "lastSequence": 418, "lastMessageSequence": 415, "lastMessageAt": "…",
+  "createdBy": "uuid", "createdAt": "…", "archivedAt": null }
+
+// ConversationSummary = Conversation + caller state (sidebar)
+{ "conversation": { }, "lastReadSequence": 400, "unreadCount": 12, "mentionCount": 1 }
+
+// Message
+{ "id": "uuid", "conversationId": "uuid", "sequence": 415, "updatedSequence": 418,
+  "authorId": "uuid", "clientMessageId": "uuid",
+  "body": "Ship it, <@0193a5b2-7c1e-7a10-9f6b-2f1d3c4b5a69>",
+  "mentions": ["0193a5b2-7c1e-7a10-9f6b-2f1d3c4b5a69"],
+  "createdAt": "…", "editedAt": null, "deletedAt": null }
+// A deleted message has body "" , mentions [] and deletedAt set.
+
+// Document
+{ "id": "uuid", "workspaceId": "uuid", "title": "Launch plan",
+  "workspaceAccess": "edit", "access": "manager",   // caller's effective access
+  "createdBy": "uuid", "createdAt": "…", "updatedAt": "…" }
+
+// DocumentGrant
+{ "user": { "id": "uuid", "name": "Priya N", "image": null }, "role": "viewer",
+  "grantedBy": "uuid", "createdAt": "…" }
+
+// Snapshot (list item; "state" only on the single-snapshot endpoint)
+{ "id": "uuid", "kind": "manual", "label": "Before review", "sizeBytes": 18234,
+  "createdBy": "uuid", "createdAt": "…" }
+
+// Notification
+{ "id": "uuid", "workspaceId": "uuid", "kind": "mention", "actorId": "uuid",
+  "conversationId": "uuid", "messageId": "uuid", "messageSequence": 415,
+  "excerpt": "Ship it, @Mei", "readAt": null, "createdAt": "…" }
+
+// AuditEntry
+{ "id": "uuid", "actorId": "uuid", "action": "workspace.member.removed",
+  "targetType": "user", "targetId": "uuid", "metadata": { "role": "guest" },
+  "createdAt": "…" }
+```
+
+## 3. Authentication (`/api/auth`, Better Auth)
+
+These routes are provided by Better Auth's email-and-password feature. Their
+paths and shapes are Better Auth's; exact conformance is verified in M1 against
+the pinned version. None uses the `/api/v1` envelope.
+
+| Method | Path | Auth | Request | Response | Tables | Rate limit |
+|---|---|---|---|---|---|---|
+| POST | `/api/auth/sign-up/email` | none | `{ "name", "email", "password" }` (password 10–128 chars) | `200` user + session cookie set | `users`, `accounts`, `sessions` | `auth-signup` |
+| POST | `/api/auth/sign-in/email` | none | `{ "email", "password" }` | `200` user + session cookie set; `401` on any failure (same message for unknown email and wrong password) | `users`, `accounts`, `sessions` | `auth-signin` |
+| POST | `/api/auth/sign-out` | Session | — | `200`; cookie cleared, session row deleted | `sessions` | `write` |
+| GET | `/api/auth/get-session` | optional | — | `200` `{ "user", "session" }` or `null` | `sessions`, `users` | `read` |
+| POST | `/api/auth/change-password` | Session | `{ "currentPassword", "newPassword", "revokeOtherSessions": true }` | `200` | `accounts`, `sessions` | `auth-signin` |
+| GET | `/api/auth/list-sessions` | Session | — | `200` list of own sessions | `sessions` | `read` |
+| POST | `/api/auth/revoke-session` | Session | `{ "token" }` of one of the caller's own sessions | `200` | `sessions` | `write` |
+| POST | `/api/auth/revoke-other-sessions` | Session | — | `200` | `sessions` | `write` |
+
+SyncSpace hooks: after sign-out, session revocation and password change, `web`
+publishes a `session.revoked` control event so open sockets close
+([REALTIME_PROTOCOL.md](REALTIME_PROTOCOL.md) §9), and writes `audit_log`.
+
+## 4. Endpoints (`/api/v1`)
+
+### 4.1 Account
+
+| Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
+|---|---|---|---|---|---|---|---|---|
+| GET | `/me` | Session | `account.read` | — | `200 { "data": { "user": User + "email", "organizations": [Organization], "workspaces": [Workspace] } }` | — | `users`, `organization_members`, `organizations`, `workspace_members`, `workspaces` | `read` |
+| PATCH | `/me` | Session | `account.update` | `{ "name": "Mei T." }` | `200 { "data": User }` | — | `users` | `write` |
+
+### 4.2 Organizations
+
+| Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
+|---|---|---|---|---|---|---|---|---|
+| POST | `/organizations` | Session | `org.create` | `{ "name": "Acme", "slug": "acme", "workspaceName": "General" }` | `201 { "data": { "organization": Organization, "workspace": Workspace } }` — also creates the first workspace and its default channel | `NAME_TAKEN`, `LIMIT_REACHED` (10 organizations per creator) | `organizations`, `organization_members`, `workspaces`, `workspace_members`, `conversations`, `conversation_members`, `audit_log` | `admin` |
+| GET | `/organizations/{organizationId}` | Session | `org.read` | — | `200 { "data": Organization }` | `NOT_FOUND` | `organizations`, `organization_members` | `read` |
+| PATCH | `/organizations/{organizationId}` | Session | `org.update` | `{ "name"?, "slug"? }` | `200 { "data": Organization }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN` | `organizations`, `audit_log` | `admin` |
+| DELETE | `/organizations/{organizationId}` | Session | `org.delete` | — | `204` (soft delete; all live connections for its workspaces are revoked) | `NOT_FOUND`, `FORBIDDEN` | `organizations`, `audit_log` | `admin` |
+| GET | `/organizations/{organizationId}/members` | Session | `org.member.list` | cursor | `200` list of `{ "user": User + "email", "role", "createdAt" }` | `NOT_FOUND`, `FORBIDDEN` | `organization_members`, `users` | `read` |
+| PATCH | `/organizations/{organizationId}/members/{userId}` | Session | `org.member.update` | `{ "role": "owner" }` | `200` updated member | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `organization_members`, `audit_log` | `admin` |
+| DELETE | `/organizations/{organizationId}/members/{userId}` | Session | `org.member.remove` | — | `204` (removes all workspace memberships in the organization; revokes live connections) | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `organization_members`, `workspace_members`, `document_members`, `audit_log` | `admin` |
+| GET | `/organizations/{organizationId}/workspaces` | Session | `org.workspace.list` | unpaged (limit 50 workspaces per organization) | `200 { "data": [Workspace] }` — `role` is `null` for workspaces an organization owner has not joined | `NOT_FOUND` | `workspaces`, `workspace_members` | `read` |
+| POST | `/organizations/{organizationId}/workspaces` | Session | `org.workspace.create` | `{ "name": "Design", "slug": "design" }` | `201 { "data": Workspace }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN`, `LIMIT_REACHED` | `workspaces`, `workspace_members`, `conversations`, `conversation_members`, `audit_log` | `admin` |
+| GET | `/organizations/{organizationId}/audit-log` | Session | `org.audit.read` | cursor | `200` list of AuditEntry (entries with no workspace) | `NOT_FOUND`, `FORBIDDEN` | `audit_log` | `read` |
+
+### 4.3 Workspaces and members
+
+| Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
+|---|---|---|---|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}` | Session | `workspace.read` | — | `200 { "data": Workspace }` | `NOT_FOUND` | `workspaces`, `workspace_members` | `read` |
+| PATCH | `/workspaces/{workspaceId}` | Session | `workspace.update` | `{ "name"?, "slug"? }` | `200 { "data": Workspace }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN` | `workspaces`, `audit_log` | `admin` |
+| DELETE | `/workspaces/{workspaceId}` | Session | `workspace.delete` | — | `204` (soft delete; live connections revoked) | `NOT_FOUND`, `FORBIDDEN` | `workspaces`, `audit_log` | `admin` |
+| POST | `/workspaces/{workspaceId}/claim` | Session | `org.workspace.claim` | — | `200 { "data": Workspace }` with `role: "owner"` | `NOT_FOUND`, `FORBIDDEN` | `workspaces`, `organization_members`, `workspace_members`, `conversation_members`, `audit_log` | `admin` |
+| GET | `/workspaces/{workspaceId}/members` | Session | `member.list` | cursor; `role?` filter; `query?` name prefix (mention autocomplete) | `200` list of WorkspaceMember (filtered for guests) | `NOT_FOUND` | `workspace_members`, `users`, `conversation_members`, `document_members` | `read` |
+| PATCH | `/workspaces/{workspaceId}/members/{userId}` | Session | `member.role.update` | `{ "role": "admin" }` | `200 { "data": WorkspaceMember }` | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `workspace_members`, `conversation_members`, `audit_log` | `admin` |
+| DELETE | `/workspaces/{workspaceId}/members/{userId}` | Session | `member.remove` | — | `204`. In one transaction: documents solely managed by the target get the caller as manager; the membership row is deleted (cascading to conversation memberships, document grants, notifications). Then live connections are revoked | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `workspace_members`, `conversation_members`, `document_members`, `notifications`, `audit_log` | `admin` |
+| POST | `/workspaces/{workspaceId}/leave` | Session | `workspace.leave` | `{ "transferDocumentsTo"?: "uuid" }` — required if the caller is the only manager of any document | `204` | `NOT_FOUND`, `LAST_OWNER`, `LAST_MANAGER` | `workspace_members`, `conversation_members`, `document_members`, `notifications`, `audit_log` | `admin` |
+| GET | `/workspaces/{workspaceId}/audit-log` | Session | `audit.read` | cursor; `action?`, `actorId?` filters | `200` list of AuditEntry | `NOT_FOUND`, `FORBIDDEN` | `audit_log` | `read` |
+
+### 4.4 Invitations
+
+The invitation link is `https://<app-origin>/invite#<credential>`. The
+credential sits in the URL fragment, so it is never sent in a request line,
+stored in server logs or leaked through `Referer`. The page reads it and sends
+it in a request body.
+
+| Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
+|---|---|---|---|---|---|---|---|---|
+| POST | `/workspaces/{workspaceId}/invitations` | Session | `invitation.create` | `{ "role": "guest", "channelIds": ["uuid"], "expiresInHours": 168, "maxUses": 1 }` — `channelIds` required and non-empty for guests, forbidden for members; each channel must be one the caller can add members to | `201 { "data": { "invitation": Invitation, "url": "https://app.example.test/invite#FAKE-INVITE-CREDENTIAL" } }` — the only time the link is returned | `NOT_FOUND`, `FORBIDDEN`, `LIMIT_REACHED` (50 active invitations per workspace) | `invitations`, `invitation_channels`, `conversations`, `audit_log` | `admin` |
+| GET | `/workspaces/{workspaceId}/invitations` | Session | `invitation.list` | cursor; `status?=active` | `200` list of Invitation | `NOT_FOUND`, `FORBIDDEN` | `invitations`, `invitation_channels` | `read` |
+| DELETE | `/workspaces/{workspaceId}/invitations/{invitationId}` | Session | `invitation.revoke` | — | `204` | `NOT_FOUND`, `FORBIDDEN` | `invitations`, `audit_log` | `admin` |
+| POST | `/invitations/preview` | Session | `invitation.preview` | `{ "token": "FAKE-INVITE-CREDENTIAL" }` | `200 { "data": { "workspace": { "id", "name" }, "organization": { "name" }, "role": "member", "alreadyMember": false } }` | `INVITATION_INVALID` | `invitations`, `workspaces`, `organizations`, `workspace_members` | `invite` |
+| POST | `/invitations/accept` | Session | `invitation.accept` | `{ "token": "FAKE-INVITE-CREDENTIAL" }` | `200 { "data": Workspace }`. Atomically increments `use_count`, creates organization and workspace memberships, joins the default channel (members) or the granted channels (guests) | `INVITATION_INVALID`, `ALREADY_MEMBER` | `invitations`, `invitation_channels`, `organization_members`, `workspace_members`, `conversations`, `conversation_members`, `audit_log` | `invite` |
+
+A signed-out visitor is sent to sign-up or sign-in first; the credential stays
+in the fragment and in `sessionStorage` until acceptance.
+
+### 4.5 Conversations
+
+| Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
+|---|---|---|---|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/conversations` | Session | `workspace.read` | unpaged (limit 500 memberships per user per workspace) | `200 { "data": [ConversationSummary] }` — every conversation the caller is a member of, with unread and mention counts. This is also the "heads" list used after reconnect | `NOT_FOUND` | `conversation_members`, `conversations`, `messages`, `notifications` | `read` |
+| GET | `/workspaces/{workspaceId}/channels` | Session | `channel.browse` | cursor; `query?` name prefix | `200` list of `{ "conversation": Conversation, "isMember": true, "memberCount": 14 }` for public channels | `NOT_FOUND`, `FORBIDDEN` | `conversations`, `conversation_members` | `read` |
+| POST | `/workspaces/{workspaceId}/channels` | Session | `channel.create` | `{ "name": "launch", "visibility": "private", "topic"?: "…", "memberIds"?: ["uuid"] }` | `201 { "data": Conversation }` — creator is added as a member | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN`, `LIMIT_REACHED` | `conversations`, `conversation_members`, `workspace_members`, `audit_log` | `write` |
+| POST | `/workspaces/{workspaceId}/dms` | Session | `dm.create` | `{ "userIds": ["uuid"] }` — 1 ID creates a `dm`, 2–8 a `group_dm` | `201 { "data": Conversation }`, or `200` with the existing conversation for the same participant set | `NOT_FOUND`, `FORBIDDEN` | `conversations`, `conversation_members`, `workspace_members` | `write` |
+| GET | `/conversations/{conversationId}` | Session | `conversation.read` | — | `200 { "data": { "conversation": Conversation, "isMember": true, "lastReadSequence": 400 } }` | `NOT_FOUND` | `conversations`, `conversation_members`, `workspace_members` | `read` |
+| PATCH | `/conversations/{conversationId}` | Session | `channel.update` | `{ "name"?, "topic"?, "visibility"? }` — `visibility` may change from public to private only | `200 { "data": Conversation }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN`, `DEFAULT_CHANNEL` | `conversations`, `audit_log` | `write` |
+| POST | `/conversations/{conversationId}/archive` | Session | `channel.archive` | — | `200 { "data": Conversation }` | `NOT_FOUND`, `FORBIDDEN`, `DEFAULT_CHANNEL` | `conversations`, `audit_log` | `write` |
+| POST | `/conversations/{conversationId}/unarchive` | Session | `channel.archive` | — | `200 { "data": Conversation }` | `NOT_FOUND`, `FORBIDDEN` | `conversations`, `audit_log` | `write` |
+| DELETE | `/conversations/{conversationId}` | Session | `channel.delete` | — | `204` (soft delete; subscriptions revoked) | `NOT_FOUND`, `FORBIDDEN`, `DEFAULT_CHANNEL` | `conversations`, `audit_log` | `admin` |
+| POST | `/conversations/{conversationId}/join` | Session | `channel.join` | — | `200 { "data": ConversationSummary }` | `NOT_FOUND`, `FORBIDDEN`, `ALREADY_MEMBER`, `CONVERSATION_ARCHIVED` | `conversations`, `conversation_members` | `write` |
+| POST | `/conversations/{conversationId}/leave` | Session | `channel.leave` | — | `204` | `NOT_FOUND`, `DEFAULT_CHANNEL` | `conversation_members`, `notifications` | `write` |
+| GET | `/conversations/{conversationId}/members` | Session | `conversation.read` | cursor | `200` list of `{ "user": User, "joinedAt" }` | `NOT_FOUND` | `conversation_members`, `users` | `read` |
+| POST | `/conversations/{conversationId}/members` | Session | `channel.member.add` | `{ "userIds": ["uuid"] }` (1–50) | `200 { "data": { "added": ["uuid"] } }` | `NOT_FOUND`, `FORBIDDEN`, `CONVERSATION_ARCHIVED` | `conversation_members`, `workspace_members`, `audit_log` | `write` |
+| DELETE | `/conversations/{conversationId}/members/{userId}` | Session | `channel.member.remove` | — | `204` (the target's subscription is revoked and their notifications for the conversation are deleted) | `NOT_FOUND`, `FORBIDDEN`, `DEFAULT_CHANNEL` | `conversation_members`, `notifications`, `audit_log` | `write` |
+
+### 4.6 Messages
+
+| Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
+|---|---|---|---|---|---|---|---|---|
+| GET | `/conversations/{conversationId}/messages` | Session | `conversation.read` | `before?` (sequence, exclusive), `limit` (default 50, max 100). Without `before`: the newest page | `200 { "data": [Message], "page": { "hasMore": true }, "lastSequence": 418 }` — ordered by `sequence` descending; includes tombstones | `NOT_FOUND` | `messages`, `message_mentions`, `conversations`, `conversation_members` | `read` |
+| GET | `/conversations/{conversationId}/sync` | Session | `conversation.read` | `after` (sequence, required), `limit` (default 200, max 200) | `200 { "data": [Message], "lastSequence": 418, "hasMore": false }` — every message whose `updatedSequence > after`, ordered by `updatedSequence` ascending: new messages, edits and tombstones. The client upserts by `id` and repeats while `hasMore` | `NOT_FOUND`, `SYNC_RESET_REQUIRED` (when `lastSequence − after > 2000`) | `messages`, `message_mentions`, `conversations`, `conversation_members` | `read` |
+| POST | `/conversations/{conversationId}/messages` | Session | `message.send` | `{ "clientMessageId": "uuid", "body": "Ship it" }` — body 1–4,000 chars after trimming | `201 { "data": Message }`; `200 { "data": Message }` with the original message when `clientMessageId` was already used by the caller in this conversation | `NOT_FOUND`, `FORBIDDEN`, `CONVERSATION_ARCHIVED` | `conversations`, `conversation_members`, `messages`, `message_mentions` | `message` |
+| PATCH | `/conversations/{conversationId}/messages/{messageId}` | Session | `message.edit` | `{ "body": "Ship it tomorrow" }` | `200 { "data": Message }` with a new `updatedSequence` and `editedAt` | `NOT_FOUND`, `FORBIDDEN`, `CONVERSATION_ARCHIVED` | `conversations`, `messages`, `message_mentions`, `notifications` | `message` |
+| DELETE | `/conversations/{conversationId}/messages/{messageId}` | Session | `message.delete.own` or `message.delete.any` | — | `200 { "data": Message }` (the tombstone). Deleting an already deleted message returns the same tombstone | `NOT_FOUND`, `FORBIDDEN` | `conversations`, `messages`, `message_mentions`, `notifications`, `audit_log` (when deleting another user's message) | `message` |
+| POST | `/conversations/{conversationId}/read` | Session | `conversation.mark_read` | `{ "sequence": 415 }` | `200 { "data": { "lastReadSequence": 415, "unreadCount": 0, "mentionCount": 0 } }`. Sets `last_read_sequence = greatest(current, least(sequence, last_message_sequence))`; never moves backwards. Marks the caller's notifications for messages up to that sequence as read | `NOT_FOUND` | `conversation_members`, `conversations`, `notifications`, `messages` | `write` |
+
+Write path, common to send, edit and delete (one transaction, see
+[ADR 0009](../adr/0009-message-ordering.md)):
+
+1. Authorize.
+2. `UPDATE conversations SET last_sequence = last_sequence + 1 … RETURNING last_sequence` (locks the conversation row).
+3. Insert or update the `messages` row with that value as `updated_sequence`
+   (and as `sequence` on insert). On insert, a unique violation on the
+   idempotency key rolls back and returns the existing row.
+4. Replace `message_mentions` with the validated mention set. On send, also
+   advance the author's `last_read_sequence`.
+5. Enqueue the `mentions.fanout` job in the same transaction when mentions were added.
+6. Commit, then publish the event to Redis. A failed publish enqueues a
+   `realtime.republish` job.
+
+Mentions are written in the body as `<@userId>`. The server keeps only tokens
+that name a user with `conversation.read` on the conversation; other tokens stay
+in the body as text and notify nobody.
+
+### 4.7 Documents
+
+| Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
+|---|---|---|---|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/documents` | Session | `workspace.read` | cursor | `200` list of Document — those where the caller's effective access ≥ viewer, newest `updatedAt` first | `NOT_FOUND` | `documents`, `document_members`, `workspace_members` | `read` |
+| POST | `/workspaces/{workspaceId}/documents` | Session | `document.create` | `{ "title": "Launch plan", "workspaceAccess"?: "edit" }` | `201 { "data": Document }` | `NOT_FOUND`, `FORBIDDEN`, `LIMIT_REACHED` | `documents`, `document_members` | `write` |
+| GET | `/documents/{documentId}` | Session | `document.read` | — | `200 { "data": Document }` | `NOT_FOUND` | `documents`, `document_members`, `workspace_members` | `read` |
+| PATCH | `/documents/{documentId}` | Session | `document.update` (title); `document.share` (workspaceAccess) | `{ "title"?, "workspaceAccess"? }` | `200 { "data": Document }`. Lowering `workspaceAccess` re-evaluates open collaboration connections | `NOT_FOUND`, `FORBIDDEN` | `documents`, `audit_log` | `write` |
+| DELETE | `/documents/{documentId}` | Session | `document.delete` | — | `204` (soft delete; open connections closed) | `NOT_FOUND`, `FORBIDDEN` | `documents`, `audit_log` | `admin` |
+| GET | `/documents/{documentId}/access` | Session | `document.read` | unpaged (limit 200 grants per document) | `200 { "data": { "workspaceAccess": "edit", "grants": [DocumentGrant] } }` | `NOT_FOUND` | `documents`, `document_members`, `users` | `read` |
+| PUT | `/documents/{documentId}/access/{userId}` | Session | `document.share` | `{ "role": "viewer" }` | `200 { "data": DocumentGrant }` (creates or changes the grant; a downgrade re-evaluates open connections) | `NOT_FOUND`, `FORBIDDEN` (guest as manager), `LAST_MANAGER`, `LIMIT_REACHED` | `document_members`, `workspace_members`, `documents`, `audit_log` | `write` |
+| DELETE | `/documents/{documentId}/access/{userId}` | Session | `document.share` | — | `204` (open connections re-evaluated) | `NOT_FOUND`, `FORBIDDEN`, `LAST_MANAGER` | `document_members`, `documents`, `audit_log` | `write` |
+| GET | `/documents/{documentId}/snapshots` | Session | `document.snapshot.read` | cursor | `200` list of Snapshot, newest first | `NOT_FOUND`, `FORBIDDEN` | `document_snapshots`, `documents` | `read` |
+| POST | `/documents/{documentId}/snapshots` | Session | `document.snapshot.create` | `{ "label"?: "Before review" }` | `201 { "data": Snapshot }` (kind `manual`; flushes the live state first) | `NOT_FOUND`, `FORBIDDEN`, `LIMIT_REACHED` (100 manual snapshots) | `document_snapshots`, `document_states`, `documents` | `write` |
+| GET | `/documents/{documentId}/snapshots/{snapshotId}` | Session | `document.snapshot.read` | — | `200 { "data": Snapshot + { "state": "<base64 Yjs update>" } }` for read-only preview | `NOT_FOUND`, `FORBIDDEN` | `document_snapshots`, `documents` | `read` |
+| POST | `/documents/{documentId}/snapshots/{snapshotId}/restore` | Session | `document.snapshot.restore` | — | `200 { "data": { "preRestoreSnapshot": Snapshot } }`. Saves the current state as a `pre_restore` snapshot, then replaces the live content with the snapshot's content as a new edit that all open editors receive | `NOT_FOUND`, `FORBIDDEN`, `UNAVAILABLE` | `document_snapshots`, `document_states`, `documents`, `audit_log` | `admin` |
+
+Document content is never read or written through REST. It flows over the
+collaboration socket ([REALTIME_PROTOCOL.md](REALTIME_PROTOCOL.md) §12) and is
+persisted to `document_states`.
+
+### 4.8 Notifications
+
+| Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
+|---|---|---|---|---|---|---|---|---|
+| GET | `/notifications` | Session | `notification.read` | cursor; `workspaceId` (required); `unreadOnly?` | `200` list of Notification plus `"unreadCount": 3` | `NOT_FOUND` | `notifications`, `messages`, `workspace_members` | `read` |
+| POST | `/notifications/read` | Session | `notification.update` | `{ "workspaceId": "uuid", "ids": ["uuid"] }` or `{ "workspaceId": "uuid", "all": true }` | `200 { "data": { "unreadCount": 0 } }` | `NOT_FOUND` | `notifications` | `write` |
+
+### 4.9 Realtime tickets
+
+| Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
+|---|---|---|---|---|---|---|---|---|
+| POST | `/realtime/tickets` | Session | `realtime.connect` (plus `document.read` when `audience` is `collab`) | `{ "audience": "gateway" }` or `{ "audience": "collab", "documentId": "uuid" }` | `201 { "data": { "ticket": "FAKE-TICKET-VALUE", "expiresAt": "…", "url": "wss://rt.example.test/ws" } }` | `NOT_FOUND`, `UNAVAILABLE` | `sessions`, `documents`, `document_members`, `workspace_members` (the ticket itself lives in Redis) | `ticket` |
+
+Ticket semantics are specified in
+[REALTIME_PROTOCOL.md](REALTIME_PROTOCOL.md) §2.
+
+### 4.10 Health (unversioned, no auth)
+
+| Method | Path | Response | Notes |
+|---|---|---|---|
+| GET | `/api/health` | `200 { "status": "ok" }` | Liveness; touches nothing |
+| GET | `/api/ready` | `200` or `503` with per-dependency status | Checks PostgreSQL and Redis; exposed only on the internal network |
+
+## 5. Product limits
+
+| Limit | Value | Error |
+|---|---|---|
+| Organizations created per user | 10 | `LIMIT_REACHED` |
+| Workspaces per organization | 50 | `LIMIT_REACHED` |
+| Members per workspace | 500 | `LIMIT_REACHED` |
+| Channels per workspace | 500 | `LIMIT_REACHED` |
+| Conversation memberships per user per workspace | 500 | `LIMIT_REACHED` |
+| Active invitations per workspace | 50 | `LIMIT_REACHED` |
+| Documents per workspace | 5,000 | `LIMIT_REACHED` |
+| Grants per document | 200 | `LIMIT_REACHED` |
+| Manual snapshots per document | 100 | `LIMIT_REACHED` |
+| Message body | 4,000 chars | `VALIDATION_FAILED` |
+| Request body | 64 KiB | `PAYLOAD_TOO_LARGE` |
+
+## 6. Rate limits
+
+Enforced in `web` with Redis-backed sliding windows. Responses carry
+`RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`; a rejected
+request returns `429 RATE_LIMITED` with `Retry-After`. If Redis is unavailable
+the limiter falls back to a per-instance in-memory window (fail-safe, not
+fail-open).
+
+| Class | Limit | Key |
+|---|---|---|
+| `auth-signup` | 5 per hour | client IP |
+| `auth-signin` | 5 per minute per IP **and** 10 per 15 minutes per email | client IP; lowercased email |
+| `invite` | 10 per minute | client IP and user |
+| `ticket` | 30 per minute | user |
+| `message` | 20 per 10 seconds | user |
+| `write` | 120 per minute | user |
+| `admin` | 30 per minute | user |
+| `read` | 600 per minute | user |
+
+## 7. Versioning and compatibility
+
+- Additive changes (new endpoints, new optional request properties, new
+  response properties, new error codes on new endpoints) ship within `v1`.
+  Clients must ignore unknown response properties.
+- Breaking changes require `/api/v2`; `v1` stays available for at least 90
+  days after `v2` ships.
+- The Zod contracts are the source of truth. A CI check fails if a contract
+  changes without a matching edit to this file.
