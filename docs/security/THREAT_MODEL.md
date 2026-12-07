@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR); reviewed again in milestone MR |
-| Version | 1.0 (2026-12-07) |
+| Version | 1.1 (2026-12-07) — M1b: R-2 evidence, client IP, log guard |
 | Method | STRIDE per component, plus focused analysis of ten named threats |
 | Related | [Permissions](PERMISSIONS.md) · [Architecture](../architecture/ARCHITECTURE.md) · [API](../api/API.md) · [Realtime protocol](../api/REALTIME_PROTOCOL.md) · [PRD](../product/PRD.md) |
 
@@ -271,7 +271,12 @@ sessions (M-11). 7-day sliding expiry. Tickets are single-use, live 30 s, are
 bound to a session and never appear in URLs (M-17). XSS controls M-21–M-24
 protect the cookie's confidentiality indirectly and, more importantly, the
 authenticated DOM. Residual risk R-2: `sessions.token` is stored as issued by
-Better Auth; a database or backup leak exposes live sessions for up to 7 days.
+Better Auth (1.7.29 has no hashed-storage option for sessions). The cookie
+carries the token with an HMAC signature made with the auth secret, and
+Better Auth accepts only a correctly signed cookie, so a database or backup
+leak alone does not let an attacker present a session; a leak of both the
+database and the auth secret does, for up to 7 days. Verified by the E2E test
+"a session token alone, without the cookie signature, is not accepted (R-2)".
 
 ### 5.7 CSRF
 
@@ -322,8 +327,11 @@ wrong password), and the gateway limits in
 [REALTIME_PROTOCOL.md](../api/REALTIME_PROTOCOL.md) §11 (upgrades per IP,
 frames per connection, connections per user). Counters live in Redis with an
 in-memory per-instance fallback, so a Redis outage does not disable limiting.
-The client IP is taken from the proxy's forwarded header only when the request
-comes from the trusted proxy. Limit hits are logged as security events
+The client IP is taken from the proxy's forwarded header only when
+`TRUST_PROXY=true`; the custom server in front of Next.js otherwise discards
+client-sent forwarding headers and uses the socket address (Next.js alone
+cannot tell the two apart), and an E2E test proves a spoofed
+`X-Forwarded-For` does not change the key. Limit hits are logged as security events
 (M-32). Product limits (M-29) bound resource creation.
 
 ### 5.10 Secrets
@@ -337,7 +345,9 @@ injected by the host's secret store and validated at start-up by
 `@syncspace/config`; a process refuses to start with a missing or weak value.
 Nothing secret is committed: `.env*` files are git-ignored except an
 `.env.example` with obviously fake values, and CI runs a secret scanner and
-a dependency audit on every push (M-38). Secrets are never logged (pino redaction, M-25) and never sent to
+a dependency audit on every push (M-38). Secrets are never logged (pino redaction, M-25; error messages are
+scrubbed of driver query parameters and URL credentials, and anything that
+libraries print with `console` directly passes the same scrubbing) and never sent to
 the browser: only variables explicitly prefixed for public use are exposed to
 client bundles, and none of those is secret. Each process receives only the
 secrets it needs (`worker` and `realtime` do not get the auth signing secret).
@@ -394,7 +404,7 @@ Auth and never stored or logged in clear (M-08).
 | ID | Risk | Rationale and follow-up |
 |---|---|---|
 | R-1 | Content delivered before revocation stays on the former member's screen or in their memory | Inherent to any system that shows data. The client store is cleared on revocation to limit casual access. |
-| R-2 | Session credentials are stored unhashed in `sessions.token`; a database or backup leak allows impersonation until expiry | Mitigated by restricted database access, encrypted backups and 7-day expiry. Follow-up in M1: check whether the pinned Better Auth version offers hashed session storage and enable it if so. Owner: developer. |
+| R-2 | Session credentials are stored unhashed in `sessions.token`; a leak of the database together with the auth secret allows impersonation until expiry | Re-accepted in M1b with evidence: Better Auth 1.7.29 offers no hashed session storage (its only plain-or-hashed option is `verification.storeIdentifier`, `@better-auth/core/dist/types/init-options.d.mts`), and the cookie is HMAC-signed with `AUTH_SECRET`, so the database alone is not enough (E2E-tested). Mitigated further by restricted database access, encrypted backups and 7-day expiry. Re-check at every Better Auth upgrade. Owner: developer. |
 | R-3 | Invitation links are bearer credentials | Default of one use and 7 days; revocation; audit. Email-bound invitations arrive with email delivery (M10). |
 | R-4 | Without email verification, a user can sign up with an address they do not own, and sign-up reveals whether an address is registered | Accepted with rate limiting until M10. Membership still requires an invitation, so an unverified account gains nothing by itself. |
 | R-5 | No per-edit attribution inside documents | Snapshots give recovery but not blame. Revisit with document history improvements after the MVP. |

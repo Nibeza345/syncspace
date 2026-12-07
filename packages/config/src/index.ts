@@ -160,7 +160,9 @@ export const webEnvSchema = baseEnvSchema.extend(dataStoresSchema.shape).extend(
    */
   TRUST_PROXY: booleanFlag,
   PORT: port(3000),
+  /** Bind address of the web server (Next.js convention; Compose and images set 0.0.0.0). */
   HOSTNAME: z.string().min(1).default("127.0.0.1"),
+  SHUTDOWN_TIMEOUT_MS: nodeProcessSchema.shape.SHUTDOWN_TIMEOUT_MS,
 });
 
 export const realtimeEnvSchema = baseEnvSchema

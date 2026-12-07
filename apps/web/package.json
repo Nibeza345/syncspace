@@ -4,21 +4,24 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "next dev",
+    "dev": "node server/main.ts --dev",
     "build": "next build",
-    "start": "next start",
+    "start": "node server/main.ts",
     "typecheck": "next typegen && tsc --noEmit",
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@syncspace/authz": "workspace:*",
     "@syncspace/bus": "workspace:*",
     "@syncspace/config": "workspace:*",
     "@syncspace/contracts": "workspace:*",
     "@syncspace/db": "workspace:*",
     "@syncspace/observability": "workspace:*",
+    "better-auth": "1.7.29",
     "next": "16.5.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",

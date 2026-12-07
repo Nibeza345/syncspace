@@ -32,13 +32,20 @@ pnpm dev                              # web :3000, realtime :4001, worker :4002
 | `pnpm typecheck` | TypeScript strict over packages, apps and tests |
 | `pnpm lint` | ESLint (with import boundaries) and Prettier check |
 | `pnpm test` | Unit and integration tests; needs the Compose stack and `pnpm db:migrate` |
-| `pnpm test:e2e` | Playwright smoke test; needs `pnpm build` and a browser (`pnpm --filter @syncspace/web exec playwright install chromium`) |
+| `pnpm test:e2e` | Playwright end-to-end tests against the production build: creates its own test database and starts the app (and extra instances where a test needs other settings). Needs the Compose stack, `pnpm build` and a browser (`pnpm --filter @syncspace/web exec playwright install chromium`) |
 | `pnpm build` | Builds the packages, `realtime`, `worker` and the Next.js app |
+| `pnpm --filter @syncspace/web start` | Runs the built web app behind its custom server (`apps/web/server/main.ts`) |
+| `pnpm check:docs` | Checks that the docs agree with each other and with the error-code contract |
 | `pnpm secret-scan` | Scans files for credential-shaped strings |
 | `docker build -f infra/docker/Dockerfile --target web .` | Builds one image; targets are `web`, `realtime`, `worker` |
 
 On Windows, `cp` works in PowerShell and Git Bash; everything else is plain
 pnpm and Docker.
+
+The web app needs `APP_ORIGIN` (the origin users open, for example
+`http://127.0.0.1:3000`) and `AUTH_SECRET` (at least 32 characters; the value
+in `.env.example` is fake and for local use only). Set `TRUST_PROXY=true` only
+behind a reverse proxy that overwrites `X-Forwarded-For`.
 
 ## What the MVP includes
 

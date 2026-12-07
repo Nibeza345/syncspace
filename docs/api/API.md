@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR) |
-| Version | 1.2 (2026-12-07) — DM restore covers every keyed participant |
+| Version | 1.3 (2026-12-07) — §3 conformed to Better Auth 1.7.29 and the front door; §6 client IP |
 | Related | [ADR 0003](../adr/0003-rest-api-and-zod-contracts.md) · [Permissions](../security/PERMISSIONS.md) · [Schema](../database/SCHEMA.md) · [Realtime protocol](REALTIME_PROTOCOL.md) |
 
 ## 1. Conventions
@@ -152,24 +152,53 @@ Every endpoint can return `400`, `401`, `413`, `422`, `429`, `500`. The
 
 ## 3. Authentication (`/api/auth`, Better Auth)
 
-These routes are provided by Better Auth's email-and-password feature. Their
-paths and shapes are Better Auth's; exact conformance is verified in M1 against
-the pinned version. None uses the `/api/v1` envelope.
+These routes are implemented by Better Auth 1.7.29 (email and password) and
+mounted at `/api/auth` behind a SyncSpace front door
+(`apps/web/src/lib/server/auth-routes.ts`). Paths and success bodies are
+Better Auth's, verified against the pinned version in M1b. The front door
+applies the `/api/v1` rules before Better Auth runs:
 
-| Method | Path | Auth | Request | Response | Tables | Rate limit |
-|---|---|---|---|---|---|---|
-| POST | `/api/auth/sign-up/email` | none | `{ "name", "email", "password" }` (password 10–128 chars) | `200` user + session cookie set | `users`, `accounts`, `sessions` | `auth-signup` |
-| POST | `/api/auth/sign-in/email` | none | `{ "email", "password" }` | `200` user + session cookie set; `401` on any failure (same message for unknown email and wrong password) | `users`, `accounts`, `sessions` | `auth-signin` |
-| POST | `/api/auth/sign-out` | Session | — | `200`; cookie cleared, session row deleted | `sessions` | `write` |
-| GET | `/api/auth/get-session` | optional | — | `200` `{ "user", "session" }` or `null` | `sessions`, `users` | `read` |
-| POST | `/api/auth/change-password` | Session | `{ "currentPassword", "newPassword", "revokeOtherSessions": true }` | `200` | `accounts`, `sessions` | `auth-signin` |
-| GET | `/api/auth/list-sessions` | Session | — | `200` list of own sessions | `sessions` | `read` |
-| POST | `/api/auth/revoke-session` | Session | `{ "token" }` of one of the caller's own sessions | `200` | `sessions` | `write` |
-| POST | `/api/auth/revoke-other-sessions` | Session | — | `200` | `sessions` | `write` |
+- Only the eight endpoints below exist. Every other Better Auth path
+  (`update-user`, `delete-user`, `ok`, `error`, OAuth and verification
+  routes, and so on) answers `404 NOT_FOUND`.
+- Origin check (§1), JSON bodies of at most 64 KiB validated by the
+  contracts in `@syncspace/contracts` (`identity.ts`; unknown properties are
+  rejected), rate limits (§6), `Cache-Control: private, no-store` and
+  `X-Request-Id`.
+- **Errors use the SyncSpace envelope** (§1.3), not Better Auth's
+  `{ code, message }` bodies. Better Auth's errors are mapped as listed in
+  the "Errors" column; anything else becomes `400 BAD_REQUEST` (or
+  `500 INTERNAL` for a server error) with no library message.
+- The raw session token is removed from the sign-up, sign-in and
+  change-password response bodies (`token`, `url` and `redirect` are
+  dropped); the credential travels only in the `HttpOnly` cookie.
 
-SyncSpace hooks: after sign-out, session revocation and password change, `web`
-publishes a `session.revoked` control event so open sockets close
-([REALTIME_PROTOCOL.md](REALTIME_PROTOCOL.md) §9), and writes `audit_log`.
+| Method | Path | Auth | Request | Response | Errors | Tables | Rate limit |
+|---|---|---|---|---|---|---|---|
+| POST | `/api/auth/sign-up/email` | none | `{ "name", "email", "password" }`: name 1–80 chars after trimming, email ≤ 254 chars, password 10–128 chars | `200 { "user" }` + session cookie (signed in) | `409 CONFLICT` when the email (case-insensitive) is taken, including the loser of a concurrent sign-up | `users`, `accounts`, `sessions` | `auth-signup` |
+| POST | `/api/auth/sign-in/email` | none | `{ "email", "password" }` | `200 { "user" }` + session cookie | `401 UNAUTHENTICATED` "Email or password is incorrect." for unknown email and wrong password alike (same status, body and hashing work) | `users`, `accounts`, `sessions` | `auth-signin` |
+| POST | `/api/auth/sign-out` | Session | none (any body is ignored) | `200 { "success": true }`; cookie cleared, session row deleted | — | `sessions` | `write` |
+| GET | `/api/auth/get-session` | optional | — | `200 { "user", "session" }` or `200 null` | — | `sessions`, `users` | `read` (keyed by client IP when signed out) |
+| POST | `/api/auth/change-password` | Session | `{ "currentPassword", "newPassword", "revokeOtherSessions"?: true }`; `revokeOtherSessions` is forced to `true` and `false` is rejected | `200 { "user" }` + a new session cookie | `422 VALIDATION_FAILED` with `details.fields.currentPassword` when the current password is wrong | `accounts`, `sessions` | `auth-signin` (IP, and the account's email) |
+| GET | `/api/auth/list-sessions` | Session | — | `200` array of the caller's sessions: `id`, `token`, `userId`, `createdAt`, `updatedAt`, `expiresAt`, `ipAddress`, `userAgent` | — | `sessions` | `read` |
+| POST | `/api/auth/revoke-session` | Session | `{ "token" }` of one of the caller's own sessions | `200 { "status": true }` | `404 NOT_FOUND` for an unknown token or another user's token (`session.revoke`) | `sessions` | `write` |
+| POST | `/api/auth/revoke-other-sessions` | Session | none | `200 { "status": true }` | — | `sessions` | `write` |
+
+Session cookie: `syncspace.session_token` (`__Secure-syncspace.session_token`
+when `APP_ORIGIN` is `https`), `HttpOnly`, `SameSite=Lax`, `Path=/`,
+host-only, `Max-Age` 7 days, re-issued when the sliding expiry is extended.
+Its value is the session token followed by an HMAC signature made with
+`AUTH_SECRET`; Better Auth rejects an unsigned or wrongly signed value.
+
+`list-sessions` returns tokens because `revoke-session` takes one; the
+current session is the one whose `token` equals `get-session`'s
+`session.token`.
+
+Hooks: after sign-out, session revocation and password change, `web` will
+publish a `session.revoked` control event so open sockets close
+([REALTIME_PROTOCOL.md](REALTIME_PROTOCOL.md) §9, from M3, when the gateway
+exists) and write `audit_log` (from M2, when the table exists). In M1b
+there is no socket to close and no audit table, so no hook is registered.
 
 ## 4. Endpoints (`/api/v1`)
 
@@ -177,7 +206,7 @@ publishes a `session.revoked` control event so open sockets close
 
 | Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
 |---|---|---|---|---|---|---|---|---|
-| GET | `/me` | Session | `account.read` | — | `200 { "data": { "user": User + "email", "organizations": [Organization], "workspaces": [Workspace] } }` | — | `users`, `organization_members`, `organizations`, `workspace_members`, `workspaces` | `read` |
+| GET | `/me` | Session | `account.read` | — | `200 { "data": { "user": User + "email", "organizations": [Organization], "workspaces": [Workspace] } }` (both lists are `[]` until the tenancy tables arrive in M2) | — | `users`, `organization_members`, `organizations`, `workspace_members`, `workspaces` | `read` |
 | PATCH | `/me` | Session | `account.update` | `{ "name": "Mei T." }` | `200 { "data": User }` | — | `users` | `write` |
 
 ### 4.2 Organizations
@@ -340,11 +369,19 @@ two checks as `/healthz` and `/readyz` on their private port.
 
 ## 6. Rate limits
 
-Enforced in `web` with Redis-backed sliding windows. Responses carry
-`RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`; a rejected
-request returns `429 RATE_LIMITED` with `Retry-After`. If Redis is unavailable
-the limiter falls back to a per-instance in-memory window (fail-safe, not
-fail-open).
+Enforced in `web` with Redis-backed sliding windows (a two-window weighted
+counter, one atomic Lua script per decision, `@syncspace/bus`
+`RateLimiter`). Keys are SHA-256 hashed before they reach Redis, so no IP
+address or email is stored there. Responses carry `RateLimit-Limit`,
+`RateLimit-Remaining` and `RateLimit-Reset` (for the most constrained
+window); a rejected request returns `429 RATE_LIMITED` with `Retry-After` in
+seconds. If Redis is unavailable the limiter falls back to a per-instance
+in-memory window with the same algorithm (fail-safe, not fail-open).
+
+The client IP is the socket address. Only when `TRUST_PROXY=true` is it
+taken from `X-Forwarded-For` (the last address, the one the trusted proxy
+appended); otherwise forwarding headers from the client are discarded, so a
+spoofed header cannot select another rate-limit key.
 
 | Class | Limit | Key |
 |---|---|---|

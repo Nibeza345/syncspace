@@ -89,7 +89,11 @@ for (const app of APPS) {
   const directory = `apps/${app}`;
   const runtime = PACKAGE_NAMES.filter((name) => name !== "testing");
   boundaryConfigs.push({
-    files: [`${directory}/src/**/*.{ts,tsx}`, `${directory}/*.{ts,mjs}`],
+    files: [
+      `${directory}/src/**/*.{ts,tsx}`,
+      `${directory}/server/**/*.ts`,
+      `${directory}/*.{ts,mjs}`,
+    ],
     rules: { "no-restricted-imports": restrictions(directory, runtime, { isApp: true }) },
   });
   boundaryConfigs.push({

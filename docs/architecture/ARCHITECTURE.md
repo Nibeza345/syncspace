@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Approved design for MVP (M1–M5, MR) |
-| Version | 1.0 (2026-12-07) |
+| Version | 1.1 (2026-12-07) — M1b: custom web server, identity, own rate limiter |
 | Related | [PRD](../product/PRD.md) · [ADR index](../adr/README.md) · [Schema](../database/SCHEMA.md) · [API](../api/API.md) · [Realtime protocol](../api/REALTIME_PROTOCOL.md) · [Threat model](../security/THREAT_MODEL.md) |
 
 ## 1. Summary
@@ -84,7 +84,15 @@ flowchart TB
 
 - Serves the UI: static marketing and auth pages, and the dynamic workspace
   application.
-- Hosts Better Auth at `/api/auth/*` (sign-up, sign-in, sessions).
+- Runs as a small Node HTTP server (`apps/web/server/main.ts`) in front of
+  Next.js. It owns the edge concerns that Next.js cannot do reliably on its
+  own: the client IP (Next.js fills `X-Forwarded-For` from the socket only
+  when the header is absent, so a spoofed value cannot be told apart), the
+  request ID, the per-request CSP nonce, the security headers and the access
+  log. Client-supplied internal headers are removed before Next.js sees the
+  request.
+- Hosts Better Auth at `/api/auth/*` (sign-up, sign-in, sessions) behind a
+  front door that allows only the documented endpoints (API.md §3).
 - Hosts every REST endpoint under `/api/v1` as Next.js route handlers. Each
   handler is thin: parse with the Zod contract → `requireSession` → call a
   `@syncspace/core` service (which calls `@syncspace/authz`) → map to the
@@ -226,7 +234,8 @@ syncspace/
 │   │   ├── src/app/          routes: (marketing), (auth), (app)/w/[workspace]/..., api/v1/..., api/auth/[...all]
 │   │   ├── src/features/     UI by feature: messaging, documents, members, notifications
 │   │   ├── src/lib/          session helper, API client, realtime client, stores
-│   │   └── e2e/              Playwright tests
+│   │   ├── server/           custom HTTP server: client IP, request ID, CSP nonce, headers
+│   │   └── e2e/              Playwright tests (support/: test database and server harness)
 │   ├── realtime/
 │   │   └── src/              server.ts, gateway/, collab/, internal/, sweeps/
 │   └── worker/
@@ -444,7 +453,7 @@ The rule is simple: **tenant data is never cached in a shared cache.**
 |---|---|
 | REST responses (`/api/v1`, `/api/auth`) | `Cache-Control: private, no-store`. No ETags, no CDN caching. |
 | Authenticated pages (`/w/...`, settings) | Rendered dynamically per request. No `use cache` directive, no ISR, no static generation and no `fetch` caching for anything derived from the session or a tenant. The layout reads the session on the server and redirects when it is absent. A lint rule forbids `use cache` under `app/(app)/`. Responses carry `Cache-Control: private, no-store`. |
-| Public pages (landing, sign-in, sign-up, invitation shell) | May be statically generated. They contain no user data; the invitation page reads its credential from the URL fragment in the browser. |
+| Public pages (landing, sign-in, sign-up, invitation shell) | Rendered per request like every page, because each response carries its own CSP nonce (the root layout reads the request). They contain no user data; the invitation page reads its credential from the URL fragment in the browser. |
 | Static assets (`/_next/static`) | `public, max-age=31536000, immutable` (content-hashed). |
 | Server memory | No cross-request cache of users, roles, memberships or permissions. Authorization facts are read from PostgreSQL on every decision (primary-key lookups). Per-request memoization within one request is allowed. |
 | Redis | Not used as a data cache. |
@@ -527,10 +536,18 @@ Full analysis: [THREAT_MODEL.md](../security/THREAT_MODEL.md).
 - Two origins: the app origin (`web`) and the realtime origin. The session
   cookie is host-only on the app origin and never reaches `realtime`;
   tickets bridge the two.
-- Security headers on all `web` responses: strict Content-Security-Policy with
-  per-request nonces (no inline script without nonce, `connect-src` limited to
-  self and the realtime origin, `frame-ancestors 'none'`), HSTS,
-  `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`.
+- Security headers on all `web` responses, set by the custom server
+  (`apps/web/server/edge.ts`): strict Content-Security-Policy with
+  per-request nonces (`script-src 'self' 'nonce-…' 'strict-dynamic'`, no
+  `unsafe-inline` or `unsafe-eval` for scripts outside `next dev`,
+  `connect-src` limited to self and, from M3, the realtime origin,
+  `frame-ancestors 'none'`, `object-src 'none'`, `base-uri 'none'`),
+  `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: strict-origin-when-cross-origin`, a `Permissions-Policy`
+  that disables device APIs, `X-Frame-Options: DENY`,
+  `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy`
+  `same-origin`, and HSTS when `APP_ENV=production`. Styles allow
+  `'unsafe-inline'` because React and Radix set `style` attributes.
 - Message bodies are plain text rendered by a Markdown-subset parser into
   React elements; no HTML string is ever injected. Document content is
   constrained by the Tiptap/ProseMirror schema; link targets are limited to
@@ -546,15 +563,19 @@ Full analysis: [THREAT_MODEL.md](../security/THREAT_MODEL.md).
   the real PostgreSQL and Redis from Compose (each test file gets its own
   database, created empty and migrated by the same two steps as
   `pnpm db:migrate`, and its own Redis key prefix). Playwright for end-to-end tests
-  using several browser contexts as different users.
+  using several browser contexts as different users. The E2E global setup
+  creates a migrated test database and starts the built app behind its
+  custom server; tests that need other settings (no trusted proxy, Redis
+  unreachable, database unreachable) start their own server and read its
+  logs.
 - **CI (GitHub Actions)**: on every push and pull request — install with a
   frozen lockfile, typecheck, lint (including import boundaries), unit and
   integration tests with service containers, build, Playwright E2E,
   `pnpm audit` at high severity, a secret scan, and a build of the three
   container images. The integration suite runs twice, against Redis and
   against Valkey. Third-party actions are pinned to commit SHAs and the
-  workflow token is read-only. The documentation consistency check is still
-  run by hand at the end of each session.
+  workflow token is read-only. The documentation consistency check
+  (`pnpm check:docs`) runs in CI since M1b.
 
 ## 14. Deployment assumptions
 
@@ -584,7 +605,7 @@ because it also moves when a pre-release is published).
 | `typescript` | 6.0.3 | Apache-2.0 | 2026-04-16 | Latest 6.x. `latest` is 7.0.2, rejected in the M1a spike. See flag F-2 |
 | `tailwindcss` | 4.3.5 | MIT | 2026-11-06 | `latest` |
 | `zod` | 4.6.7 | MIT | 2026-10-12 | `latest` |
-| `better-auth` | 1.7.30 | MIT | 2026-12-07 | `latest`; 1.8 is beta. Peer ranges accept Next 16, React 19, `drizzle-orm ^0.45.2`, `pg ^8` |
+| `better-auth` | 1.7.29 | MIT | 2026-11-28 | Installed in M1b, pinned exactly. `latest` is 1.7.30 (published 2026-12-07), refused by the release-age policy (F-7); 1.8 is beta. Peer ranges accept Next 16, React 19, `drizzle-orm ^0.45.2`, `pg ^8` |
 | `drizzle-orm` | 0.45.4 | Apache-2.0 | 2026-10-08 | `latest`. 1.0.0-rc.6 (2026-11-20) is on the `rc` tag. See flag F-1 |
 | `drizzle-kit` | 0.31.11 | MIT | 2026-09-21 | `latest`; pairs with `drizzle-orm` 0.45 |
 | `pg` | 8.23.1 | MIT | 2026-09-30 | PostgreSQL driver; also required by pg-boss and accepted by Better Auth |
@@ -607,7 +628,7 @@ because it also moves when a pre-release is published).
 |---|---|---|---|---|
 | `pino` | 10.4.0 | MIT | 2026-10-02 | Structured logging |
 | `@opentelemetry/api` | 1.10.0 | Apache-2.0 | 2026-10-20 | Tracing and metrics API |
-| `rate-limiter-flexible` | 11.7.1 | ISC | 2026-12-05 | Redis-backed rate limiting with in-memory fallback |
+| `rate-limiter-flexible` | 11.7.1 | ISC | 2026-12-05 | **Not used** (M1b): `@syncspace/bus` implements the sliding window itself (one Lua script, about 200 lines, Redis and Valkey compatible, memory fallback with the same algorithm), which keeps the fallback semantics and the hashed keys under test without another dependency |
 
 Development tooling added in M1a (each checked with `npm view` on 2026-12-07):
 
@@ -628,8 +649,9 @@ Development tooling added in M1a (each checked with `npm view` on 2026-12-07):
 Installed in M1a from §15.1 and the table above: `next`, `react`,
 `react-dom`, `typescript`, `tailwindcss`, `zod`, `drizzle-orm`,
 `drizzle-kit`, `pg`, `ioredis`, `pg-boss`, `uuid`, `vitest`,
-`@playwright/test`, `pino`. Not yet installed: `better-auth`, `ws`, Tiptap,
-Yjs, Hocuspocus, `@opentelemetry/api`, `rate-limiter-flexible`.
+`@playwright/test`, `pino`. Installed in M1b: `better-auth` (and `zod` as a
+direct dependency of `apps/web`, same version). Not yet installed: `ws`,
+Tiptap, Yjs, Hocuspocus, `@opentelemetry/api`.
 
 Container images used by Compose, CI and the Dockerfile: `postgres:18.1`,
 `redis:8.4-alpine`, `valkey/valkey:8.1-alpine`, `node:24.22.3-slim`.

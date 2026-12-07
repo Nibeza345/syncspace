@@ -1,23 +1,20 @@
 import { defineConfig, devices } from "@playwright/test";
+import { MAIN_URL } from "./e2e/support/server";
 
-const PORT = 3100;
-
+// Runs against the production build: `pnpm build` first. The global setup
+// creates a migrated test database and starts the custom server on MAIN_URL.
 export default defineConfig({
   testDir: "./e2e",
+  testIgnore: ["**/support/**", "**/screenshots/**"],
+  globalSetup: "./e2e/support/global-setup.ts",
   fullyParallel: true,
   forbidOnly: process.env.CI !== undefined,
   retries: 0,
+  timeout: 60_000,
   reporter: process.env.CI !== undefined ? [["list"], ["html", { open: "never" }]] : "list",
   use: {
-    baseURL: `http://127.0.0.1:${PORT}`,
+    baseURL: MAIN_URL,
     trace: "retain-on-failure",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
-  // Serves the production build: run `pnpm build` first.
-  webServer: {
-    command: `pnpm exec next start --hostname 127.0.0.1 --port ${PORT}`,
-    url: `http://127.0.0.1:${PORT}/api/health/live`,
-    reuseExistingServer: process.env.CI === undefined,
-    timeout: 60_000,
-  },
 });

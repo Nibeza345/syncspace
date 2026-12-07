@@ -59,3 +59,46 @@ effect on the next request and close open sockets.
 - Residual risk: session credentials are stored as issued (threat model R-2).
 - Better Auth releases very frequently; the version is pinned and upgraded
   deliberately.
+
+## Implementation notes (M1b, 2026-12-07)
+
+The decision stands. Details that differ from the Phase 0 text above,
+verified against the installed version's types and source:
+
+- **Version 1.7.29** (MIT, published 2026-11-28), not 1.7.30: 1.7.30 was
+  published on 2026-12-07 and pnpm's one-day release-age policy refuses it.
+- **Cookie**: `Secure` and the `__Secure-` prefix apply when `APP_ORIGIN` is
+  `https` (production); local development and CI run on `http` and send the
+  cookie without them. Cookie name prefix `syncspace`.
+- **Hashed session storage (R-2)**: 1.7.29 has no option to store session
+  tokens hashed. The only `"plain" | "hashed"` switch
+  (`StoreIdentifierOption`) applies to `verification.storeIdentifier`, not to
+  sessions (`@better-auth/core/dist/types/init-options.d.mts`). The cookie
+  value is `token.HMAC(token, AUTH_SECRET)` and `getSession` accepts only a
+  correctly signed cookie, so a leaked `sessions` row is usable only together
+  with the secret. R-2 stays open with that evidence
+  ([threat model](../security/THREAT_MODEL.md) §7).
+- **Configuration that matters**: `session.cookieCache` off (immediate
+  revocation), `session.freshAge: 0` (1.7.29 otherwise refuses
+  `list-sessions` for sessions older than a day), `rateLimit` off (SyncSpace
+  limits first, API.md §6), `telemetry` off, `onAPIError.throw` (unexpected
+  errors reach the SyncSpace logger instead of being printed raw),
+  `advanced.ipAddress.ipAddressHeaders` = the header the custom server sets,
+  `generateId` = UUIDv7, Drizzle adapter with `usePlural` and transactions.
+- **Front door**: Better Auth's handler is reached only through a SyncSpace
+  wrapper that allows eight endpoints and maps errors to the SyncSpace
+  envelope ([API.md §3](../api/API.md)). The Consequences bullet above about
+  `/api/auth` following Better Auth's conventions now holds for paths and
+  success bodies only.
+- **Concurrent sign-up**: Better Auth checks for an existing user, then
+  inserts. Two concurrent sign-ups for one email both pass the check; the
+  unique index `users_email_key` rejects the second insert, which Better Auth
+  reports as `422 FAILED_TO_CREATE_USER`. The front door confirms that the
+  email now exists and answers the same `409 CONFLICT` as for any duplicate.
+- **Hooks deferred**: the `session.revoked` publication and the audit
+  entries need the realtime gateway (M3) and `audit_log` (M2); no hook is
+  registered in M1b.
+- **Schema check**: instead of running Better Auth's schema generator in CI,
+  the identity tables come from the SyncSpace Drizzle migration, Better
+  Auth's own start-up schema validation compares them on first use, and
+  `identity-schema.int.test.ts` asserts the constraints.

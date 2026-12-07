@@ -20,14 +20,23 @@
     "noEmit": true,
     "incremental": true,
     "jsx": "react-jsx",
-    "plugins": [{ "name": "next" }],
-    "paths": { "@/*": ["./src/*"] }
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
+    "paths": {
+      "@/*": ["./src/*"]
+    },
+    "allowImportingTsExtensions": true
   },
   "include": [
     "next-env.d.ts",
     "src",
+    "server",
     "test",
     "e2e",
+    "scripts",
     "*.ts",
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts"
