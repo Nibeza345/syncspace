@@ -245,37 +245,38 @@ Each requirement maps to the milestone that delivers it. "M" columns refer to
 
 Targets are for one `web`, one `realtime` and one `worker` instance of 2 vCPU /
 4 GB each, PostgreSQL 4 vCPU / 16 GB and Redis 1 GB in one region, unless
-stated otherwise. All are verified in M5 unless another milestone is given.
+stated otherwise. All are finally verified in milestone MR (MVP hardening and
+release); where an earlier milestone is named, it is first verified there.
 
 | ID | Category | Requirement and measurable target | Verified in |
 |---|---|---|---|
-| NFR-001 | Performance | `POST` message: server latency p95 ≤ 150 ms, p99 ≤ 400 ms at 50 messages/s across 100 conversations. | M5 load test |
-| NFR-002 | Performance | End-to-end delivery (send accepted → event received by another client): p95 ≤ 300 ms, p99 ≤ 800 ms with 1,000 concurrent connections. | M5 load test |
-| NFR-003 | Performance | History page (50 messages): p95 ≤ 120 ms. Conversation list with unread counts (100 conversations): p95 ≤ 200 ms. | M5 load test |
-| NFR-004 | Performance | Document open (state ≤ 1 MB) to editable: p95 ≤ 1.5 s. Keystroke to remote cursor/content update: p95 ≤ 250 ms with 10 concurrent editors. | M5 |
-| NFR-005 | Performance | Web vitals on the workspace shell (4G throttled, mid-range laptop): LCP ≤ 2.5 s, INP ≤ 200 ms, CLS ≤ 0.1. | M5 Lighthouse CI |
-| NFR-006 | Capacity | One `realtime` instance sustains 2,000 concurrent gateway connections with ≤ 1.5 GB RSS. | M5 load test |
-| NFR-007 | Scalability | `web` and the `realtime` gateway scale horizontally with no sticky sessions; a message sent through instance A reaches a client on instance B. | M5 two-instance E2E |
-| NFR-008 | Reliability | No acknowledged message is lost and none is delivered out of order or twice in the UI, under forced disconnects and process restarts. | M3 chaos E2E, M5 |
+| NFR-001 | Performance | `POST` message: server latency p95 ≤ 150 ms, p99 ≤ 400 ms at 50 messages/s across 100 conversations. | MR load test |
+| NFR-002 | Performance | End-to-end delivery (send accepted → event received by another client): p95 ≤ 300 ms, p99 ≤ 800 ms with 1,000 concurrent connections. | MR load test |
+| NFR-003 | Performance | History page (50 messages): p95 ≤ 120 ms. Conversation list with unread counts (100 conversations): p95 ≤ 200 ms. | MR load test |
+| NFR-004 | Performance | Document open (state ≤ 1 MB) to editable: p95 ≤ 1.5 s. Keystroke to remote cursor/content update: p95 ≤ 250 ms with 10 concurrent editors. | MR |
+| NFR-005 | Performance | Web vitals on the workspace shell (4G throttled, mid-range laptop): LCP ≤ 2.5 s, INP ≤ 200 ms, CLS ≤ 0.1. | MR Lighthouse CI |
+| NFR-006 | Capacity | One `realtime` instance sustains 2,000 concurrent gateway connections with ≤ 1.5 GB RSS. | MR load test |
+| NFR-007 | Scalability | `web` and the `realtime` gateway scale horizontally with no sticky sessions; a message sent through instance A reaches a client on instance B. | MR two-instance E2E |
+| NFR-008 | Reliability | No acknowledged message is lost and none is delivered out of order or twice in the UI, under forced disconnects and process restarts. | M3 chaos E2E, MR |
 | NFR-009 | Reliability | A client reconnects and fully resyncs within 5 s of the network returning (p95). | M3 |
 | NFR-010 | Reliability | Acknowledged document edits survive a `realtime` crash with at most 5 s of unacknowledged local edits re-sent by clients. | M4 |
-| NFR-011 | Availability | Target 99.5 % monthly for the HTTP API once deployed. Redis loss degrades realtime and rate limiting but loses no durable data. | M5 failure drill |
-| NFR-012 | Durability | PostgreSQL backups: RPO ≤ 5 minutes (WAL archiving), RTO ≤ 1 hour; one restore drill before MVP release. | M5 |
+| NFR-011 | Availability | Target 99.5 % monthly for the HTTP API once deployed. Redis loss degrades realtime and rate limiting but loses no durable data. | MR failure drill |
+| NFR-012 | Durability | PostgreSQL backups: RPO ≤ 5 minutes (WAL archiving), RTO ≤ 1 hour; one restore drill before MVP release. | MR |
 | NFR-013 | Security | Access revocation reaches open connections in ≤ 2 s p95, ≤ 60 s worst case (FR-043, FR-056). | M3, M4 |
-| NFR-014 | Security | 100 % of `/api/v1` endpoints and gateway subscribe paths have an automated cross-tenant negative test. Zero high or critical findings open in `pnpm audit` at release. | M2 onward, gate in M5 |
+| NFR-014 | Security | 100 % of `/api/v1` endpoints and gateway subscribe paths have an automated cross-tenant negative test. Zero high or critical findings open in `pnpm audit` at release. | M2 onward, gate in MR |
 | NFR-015 | Security | Sessions: HttpOnly, Secure, SameSite=Lax cookies; 7-day sliding expiry; revocation effective on the next request. Passwords hashed with a memory-hard function (scrypt, Better Auth default). | M1 |
 | NFR-016 | Security | Rate limits as specified in [API.md](../api/API.md) §6 and [REALTIME_PROTOCOL.md](../api/REALTIME_PROTOCOL.md) §11 are enforced and tested. | M2, M3 |
 | NFR-017 | Quality | TypeScript strict with zero errors. Line coverage ≥ 80 % for `packages/authz` and `packages/core`; ≥ 95 % branch coverage for the policy table. | Every milestone |
-| NFR-018 | Quality | Every user journey in §5 has a passing multi-user Playwright test. CI on `main` is green before any milestone is closed. | M2–M5 |
-| NFR-019 | Observability | Every request and event carries a request/trace ID through logs. Dashboards exist for the metrics listed in ARCHITECTURE §11, and alerts for the four listed conditions. | M5 |
-| NFR-020 | Accessibility | WCAG 2.2 AA for the MVP UI: full keyboard operation, visible focus, screen-reader announcements for new messages (polite live region), contrast ≥ 4.5:1. Zero serious axe violations in E2E. | M5 |
-| NFR-021 | Compatibility | Latest two versions of Chrome, Edge, Firefox and Safari (desktop and mobile). Usable from 360 px width. | M5 |
+| NFR-018 | Quality | Every user journey in §5 has a passing multi-user Playwright test. CI on `main` is green before any milestone is closed. | M2–M5, MR |
+| NFR-019 | Observability | Every request and event carries a request/trace ID through logs. Dashboards exist for the metrics listed in ARCHITECTURE §11, and alerts for the four listed conditions. | MR |
+| NFR-020 | Accessibility | WCAG 2.2 AA for the MVP UI: full keyboard operation, visible focus, screen-reader announcements for new messages (polite live region), contrast ≥ 4.5:1. Zero serious axe violations in E2E. | M1 (components), MR (full audit) |
+| NFR-021 | Compatibility | Latest two versions of Chrome, Edge, Firefox and Safari (desktop and mobile). Usable from 360 px width. | MR |
 | NFR-022 | Data limits | Message ≤ 4,000 chars; document state ≤ 5 MB; ≤ 500 subscriptions per connection; ≤ 10 connections per user. Limits fail with explicit errors. | M3, M4 |
 | NFR-023 | Privacy | Message bodies and document content never appear in logs, traces or metrics. | M3, M4 |
 
 ## 8. Success measures for the MVP
 
-- All FR-001 to FR-064 delivered and all NFRs verified at the M5 release gate.
+- All FR-001 to FR-064 delivered and all NFRs verified in milestone MR.
 - Journeys J1–J4 pass as automated multi-user tests on every commit to `main`.
 - A new user completes J1 unaided in under two minutes in a hallway test with
   three people.

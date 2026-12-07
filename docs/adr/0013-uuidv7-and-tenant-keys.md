@@ -33,6 +33,10 @@ schema should make an unscoped or cross-tenant reference hard to write.
 - Parents expose `UNIQUE (workspace_id, id)`. Children reference them with
   **composite foreign keys** `(workspace_id, parent_id)`, so a child row
   cannot reference a parent in another workspace.
+- The rule has no exceptions among tenant-owned tables. In particular
+  `message_mentions` and `notifications` reference
+  `messages (workspace_id, id)`, and `document_states` and
+  `document_snapshots` reference `documents (workspace_id, id)`.
 - Membership-dependent tables (`conversation_members`, `document_members`,
   `notifications`) reference `workspace_members (workspace_id, user_id)` with
   `ON DELETE CASCADE`: removing a workspace membership removes all derived
@@ -64,6 +68,10 @@ schema should make an unscoped or cross-tenant reference hard to write.
 - Composite foreign keys add one unique index per parent table and slightly
   wider child indexes. In exchange, the database rejects cross-tenant
   references even if application code is wrong.
+- The most expensive instance is `UNIQUE (workspace_id, id)` on `messages`,
+  the largest table: one more index to maintain on every insert. UUIDv7 keeps
+  inserts into it append-mostly within a workspace, and the write cost is
+  accepted for a uniform rule. It is measured in the MR load test (NFR-001).
 - `workspace_id` is denormalized onto children. It is immutable after insert,
   so it cannot drift.
 - Deleting a workspace (after the soft-delete window) cascades through every

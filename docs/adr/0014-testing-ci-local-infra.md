@@ -70,5 +70,5 @@ fast feedback. The same Compose file backs the integration tests locally.
 - Multi-user E2E tests are the acceptance tests for the roadmap's criteria;
   flakiness is treated as a defect (a flaky test usually signals a real race).
 - Quality gates are listed in `CLAUDE.md` and enforced by CI from M1.
-- Load and failure drills (NFR-001 to NFR-012) are run at the M5 gate with a
+- Load and failure drills (NFR-001 to NFR-012) are run in milestone MR with a
   scripted harness, not on every commit.

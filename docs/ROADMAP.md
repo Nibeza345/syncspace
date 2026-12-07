@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | Planned; Phase 0 complete, M1 next |
-| Version | 1.0 (2026-12-07) |
+| Status | Planned; Phase 0 complete, M1 in progress (M1a) |
+| Version | 1.1 (2026-12-07) — M5 split into M5 and MR; M1 extended |
 | Related | [PRD](product/PRD.md) · [Architecture](architecture/ARCHITECTURE.md) · [Project status](PROJECT_STATUS.md) |
 
 ## Overview
@@ -14,8 +14,9 @@ flowchart LR
     M1 --> M2["M2<br/>Tenancy and authorization"]
     M2 --> M3["M3<br/>Messaging and realtime"]
     M3 --> M4["M4<br/>Collaborative documents"]
-    M4 --> M5["M5<br/>Presence, notifications, release gate"]
-    M5 --> CUT{{"MVP cut"}}
+    M4 --> M5["M5<br/>Presence, typing, notifications"]
+    M5 --> MR["MR<br/>MVP hardening and release"]
+    MR --> CUT{{"MVP cut"}}
     CUT --> M6["M6<br/>Threads and reactions"]
     CUT --> M7["M7<br/>File uploads"]
     M7 --> M8["M8<br/>Search"]
@@ -29,7 +30,8 @@ flowchart LR
 | M2 | Tenancy and authorization | FR-010 – FR-021 |
 | M3 | Messaging and realtime delivery | FR-030 – FR-043 (plus the socket half of FR-003 and the channel half of FR-012) |
 | M4 | Collaborative documents | FR-050 – FR-057 |
-| M5 | Presence, typing, notifications, MVP release gate | FR-060 – FR-064, all NFRs |
+| M5 | Presence, typing and notifications | FR-060 – FR-064 |
+| MR | MVP hardening and release | All NFRs (final verification); no new FRs |
 | **— MVP cut —** | | |
 | M6 | Threads and reactions | FR-100, FR-101 |
 | M7 | File uploads | FR-110 |
@@ -51,6 +53,10 @@ reflected in the docs; `PROJECT_STATUS.md` is updated.
 
 **Scope**
 
+M1 is delivered in two parts. **M1a**: toolchain, scaffold, local
+infrastructure, database baseline, process skeletons, CI. **M1b**: identity
+(Better Auth), the cross-cutting HTTP layer and the design system foundation.
+
 - Repository scaffolding per ARCHITECTURE §6: pnpm workspace, TypeScript
   strict base config, ESLint with import-boundary rules, formatting.
 - Packages: `contracts`, `config`, `observability`, `db`, `bus`, `jobs`,
@@ -65,13 +71,21 @@ reflected in the docs; `PROJECT_STATUS.md` is updated.
   classes, structured logging with redaction.
 - `realtime` and `worker` process skeletons with health endpoints.
 - GitHub Actions pipeline with all stages of ADR 0014, including a Valkey
-  variant of the integration job.
+  variant of the integration job and a build of the production container
+  images for `web`, `realtime` and `worker` (multi-stage, non-root).
+- Design system foundation, documented in `docs/design/DESIGN_SYSTEM.md`:
+  design tokens (colour, spacing, radius, shadow, motion), light and dark
+  themes, a typography scale, a spacing scale, and the core accessible
+  components the later milestones build on (button, text input, form field
+  with label and error, dialog, menu, tooltip, toast, avatar, badge, skeleton,
+  visually-hidden utility).
 - Verification tasks: TypeScript 7 toolchain compatibility (flag F-2);
   pg-boss schema installation in the migration step (ADR 0012); whether
   Better Auth can store session credentials hashed (risk R-2).
 
 **Exclusions**: organizations, workspaces, any messaging or document feature;
-email verification and password reset (M10); deployment.
+email verification and password reset (M10); deployment (MR); feature
+screens beyond authentication and profile.
 
 **Dependencies**: Phase 0 documents.
 
@@ -96,6 +110,10 @@ email verification and password reset (M10); deployment.
 9. A log-capture test proves that passwords and session credentials never appear in logs.
 10. An import-boundary violation (an app importing another app; client code importing `@syncspace/db`) fails lint in a test fixture.
 11. Migrations apply to an empty database and `syncspace_app` cannot run DDL (asserted by test).
+12. CI builds the three production container images on every push; each image runs as a non-root user (asserted by inspecting the image configuration).
+13. `docs/design/DESIGN_SYSTEM.md` exists and documents every token and core component; tokens are defined once and consumed through Tailwind theme variables, with no hard-coded colour values in components (lint or test asserted).
+14. Light and dark themes both meet a 4.5:1 contrast ratio for body text and 3:1 for interactive component boundaries; the theme follows the system preference and a manual override persists across reloads.
+15. Every core component is operable by keyboard, has a visible focus indicator and passes an automated axe check with zero serious violations in both themes.
 
 ---
 
@@ -198,6 +216,9 @@ attachments, search; the `/collab` endpoint (M4).
 13. Authors can edit and delete their own messages; an admin can delete another member's message in a channel but not edit it; nobody can delete another person's message in a DM.
 14. The XSS corpus renders inert in the message list.
 15. A gateway instance holds 2,000 idle authenticated connections under 1.5 GB RSS.
+16. A user who was removed from the workspace and later rejoins can reopen an earlier DM by creating it again: the existing conversation is returned, their membership row is restored and nothing earlier counts as unread.
+17. The last member of a private channel gets `409 LAST_MEMBER` on leave; removing that member from the workspace soft-deletes the channel and writes an audit entry.
+18. The 60 s revalidation sweep issues a bounded number of queries per connection regardless of subscription count; its measured cost for a connection with 500 subscriptions is recorded.
 
 ---
 
@@ -253,7 +274,7 @@ channel, realtime process).
 
 ---
 
-## M5 — Presence, typing, notifications and the MVP release gate
+## M5 — Presence, typing and notifications
 
 **Scope**
 
@@ -263,27 +284,20 @@ channel, realtime process).
   `notification.*` and `read.updated` interplay; mention autocomplete,
   notification list and badge.
 - Multi-tab consistency pass (FR-064).
-- Release gate work: load tests for NFR-001 to NFR-006; two-instance test for
-  NFR-007; failure drills (Redis loss, gateway restart, database restart);
-  backup and restore drill; accessibility audit and fixes; dashboards and
-  alerts; threat-model review; multi-instance collaboration validation
-  (extension-redis, flag F-4); production deployment configuration (TLS,
-  HSTS, secrets, roles) and a deployed staging environment.
 
 **Exclusions**: notification preferences, email or push notifications,
-mentions in documents, `@channel`-style group mentions.
+mentions in documents, `@channel`-style group mentions; load testing,
+failure drills and deployment (MR).
 
-**Dependencies**: M3 (messaging, gateway), M4 (documents, for J3/J4 in the
-gate).
+**Dependencies**: M3 (messaging, gateway).
 
 **Risks**
 
 | Risk | Response |
 |---|---|
 | Presence storms in large workspaces | Coalesce changes per user (1 s), cap workspace size at 500 |
-| Load tests reveal a missed target | Time reserved in this milestone; targets are release criteria, not aspirations |
-| Multi-instance collaboration unreliable | Fallback routing by document ID (ARCHITECTURE §9); MVP may ship with one collaboration instance |
-| Hosting choice delays the gate | Decision needed from the product owner at the start of M5 (see PROJECT_STATUS open questions) |
+| Notification fan-out duplicates under job retry | Unique `(user_id, message_id, kind)`; retry test |
+| Multi-tab races between read state and notification state | Server is the single coordinator; monotonic read positions; multi-context E2E |
 
 **Acceptance criteria**
 
@@ -294,19 +308,64 @@ gate).
 5. Mentioning someone who cannot read the conversation notifies nobody.
 6. Reading the conversation marks its mention notifications read in every tab.
 7. A guest sees presence only for people who share a conversation or document with them.
-8. All four journeys J1–J4 pass in CI against a two-`web`, two-`realtime` deployment.
-9. Every NFR in PRD §7 has a recorded measurement meeting its target, stored under `docs/reports/` with the method used.
-10. Redis is stopped for 60 s under load: no acknowledged message is lost, clients converge after it returns, and rate limiting stayed active.
-11. A database backup is restored into a clean environment and the application runs against it.
-12. Zero serious axe violations on the workspace shell, conversation view, document editor and settings; all flows operable by keyboard.
-13. `pnpm audit` shows no high or critical finding; the secret scan is clean; the threat model has been reviewed and every mitigation M-01 to M-38 is linked to a test or configuration.
-14. The staging environment is deployed from `main` by a documented, repeatable procedure.
+
+---
+
+## MR — MVP hardening and release
+
+**Scope**
+
+- Load tests for NFR-001 to NFR-006; two-instance test for NFR-007.
+- Failure drills: Redis loss, gateway restart, database restart.
+- Backup and restore drill.
+- Accessibility audit and fixes.
+- Monitoring and alerting live: the dashboards and alerts of ARCHITECTURE
+  §11.5 running against the deployed environment.
+- Multi-instance collaboration validation (extension-redis, flag F-4).
+- Production deployment configuration (TLS, HSTS, secrets, database roles)
+  and deployment to staging and production by a documented, repeatable
+  procedure.
+- Final security review: threat model walk-through, every mitigation linked
+  to a test or configuration, dependency audit, secret scan.
+- README with screenshots and rendered architecture diagrams.
+- Demo seed script and a written demo walkthrough.
+- Final repository review: dead code, stale docs, licence, consistency of
+  docs with code.
+- Release tag `v0.1.0`.
+
+**Exclusions**: new features; anything from M6–M10.
+
+**Dependencies**: M1 – M5 complete.
+
+**Risks**
+
+| Risk | Response |
+|---|---|
+| Load tests reveal a missed target | Targets are release criteria, not aspirations; fixing them is the purpose of this milestone |
+| Multi-instance collaboration unreliable | Fallback routing by document ID (ARCHITECTURE §9); the MVP may ship with one collaboration instance |
+| Hosting choice delays the release | Decision needed from the product owner at the start of MR (see PROJECT_STATUS open questions) |
+| Hardening turns into open-ended polishing | Scope is the list above; anything else is logged for post-MVP |
+
+**Acceptance criteria**
+
+1. All four journeys J1–J4 pass in CI against a two-`web`, two-`realtime` deployment.
+2. Every NFR in PRD §7 has a recorded measurement meeting its target, stored under `docs/reports/` with the method used.
+3. Redis is stopped for 60 s under load: no acknowledged message is lost, clients converge after it returns, and rate limiting stayed active.
+4. A database backup is restored into a clean environment and the application runs against it; the drill and its timings are recorded.
+5. Zero serious axe violations on the workspace shell, conversation view, document editor and settings; all flows operable by keyboard.
+6. `pnpm audit` shows no high or critical finding; the secret scan is clean; the final security review is recorded and every mitigation M-01 to M-38 is linked to a test or configuration.
+7. Staging and production are deployed from `main` by a documented, repeatable procedure that a second person could follow from the repository alone.
+8. Monitoring is live in production: the dashboards exist and each of the four alerts has been triggered once deliberately and observed.
+9. The README shows screenshots of messaging and document editing and rendered architecture diagrams, and its quick-start works from a clean clone.
+10. A demo seed script creates a demo organization, workspace, users, channels, messages and a document in one command, and `docs/DEMO.md` walks through journeys J1–J4 with it.
+11. The final repository review is recorded in PROJECT_STATUS with no open item of severity high.
+12. The commit that satisfies criteria 1–11 is tagged `v0.1.0` and CI is green on it.
 
 ---
 
 ## MVP cut
 
-Everything above is the MVP. Everything below is post-MVP: scope is
+Everything above (M1 – M5 and MR) is the MVP. Everything below is post-MVP: scope is
 indicative and each milestone begins with a short design step that updates
 the PRD, schema, API, protocol, permissions and threat model before code.
 

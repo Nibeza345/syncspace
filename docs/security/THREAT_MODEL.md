@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Design for MVP (M1–M5); reviewed again at the M5 release gate |
+| Status | Design for MVP (M1–M5, MR); reviewed again in milestone MR |
 | Version | 1.0 (2026-12-07) |
 | Method | STRIDE per component, plus focused analysis of ten named threats |
 | Related | [Permissions](PERMISSIONS.md) · [Architecture](../architecture/ARCHITECTURE.md) · [API](../api/API.md) · [Realtime protocol](../api/REALTIME_PROTOCOL.md) · [PRD](../product/PRD.md) |
@@ -376,15 +376,15 @@ Auth and never stored or logged in clear (M-08).
 | M-24 | Nonce-based Content-Security-Policy, `frame-ancestors 'none'`, `nosniff` | NFR-014 | M1 |
 | M-25 | No content, credentials or tickets in logs (redaction + test); generic 500 errors | NFR-023 | M1, M3 |
 | M-26 | No tenant data in persistent browser storage; client store cleared on sign-out and revocation | FR-043, FR-056 | M3, M4 |
-| M-27 | TLS everywhere on the public edge; HSTS | NFR-015 | M5 |
+| M-27 | TLS everywhere on the public edge; HSTS | NFR-015 | MR |
 | M-28 | Rate limits per class and per connection with in-memory fallback | NFR-016 | M1–M3 |
 | M-29 | Size and count limits (message, frame, body, document, subscriptions, connections, product limits) | NFR-022 | M2–M4 |
 | M-30 | Append-only audit log of security-relevant actions; app role cannot update or delete it | FR-020 | M2 |
 | M-31 | `Cache-Control: private, no-store` on all authenticated responses; no shared caching of tenant data | FR-019 | M1 |
-| M-32 | Security event logging and metrics (denials, limit hits, ticket rejections, revocations) | NFR-019 | M2, M3, M5 |
-| M-33 | Secrets via environment and secret store; start-up validation; least-privilege database roles; data stores on a private network | NFR-014 | M1, M5 |
+| M-32 | Security event logging and metrics (denials, limit hits, ticket rejections, revocations) | NFR-019 | M2, M3, MR |
+| M-33 | Secrets via environment and secret store; start-up validation; least-privilege database roles; data stores on a private network | NFR-014 | M1, MR |
 | M-34 | Parameterized SQL only (Drizzle); raw SQL fragments forbidden outside reviewed migration files | NFR-014 | M1 |
-| M-35 | Automated cross-tenant negative test for every endpoint and subscribe path | NFR-014 | M2–M5 |
+| M-35 | Automated cross-tenant negative test for every endpoint and subscribe path | NFR-014 | M2–M5, MR |
 | M-36 | Exhaustive table-driven test of the permission matrix | NFR-017 | M2 |
 | M-37 | XSS payload corpus in CI against the message renderer and editor | NFR-014 | M3, M4 |
 | M-38 | Dependency audit and secret scan in CI; pinned versions | NFR-014 | M1 |
@@ -408,4 +408,4 @@ This document is updated whenever: an endpoint, event or table is added; a
 new external dependency or integration is introduced (each deferred feature
 in M6–M10 adds a section before implementation — uploads and search in
 particular); a cache for tenant data is proposed; or a security defect is
-found. A full review is part of the M5 release gate.
+found. A full review is part of milestone MR.

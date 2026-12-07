@@ -55,7 +55,7 @@ Client library: `ioredis` 6.1.1 (MIT), used only inside `@syncspace/bus`.
   deliberately dropping events.
 - A Redis outage blocks new realtime connections (no tickets) and cross-
   instance delivery, while HTTP reads and writes continue. This degradation
-  mode is documented and exercised in the M5 failure drill.
+  mode is documented and exercised in the MR failure drill.
 - **Licence flag**: recent open-source Redis server versions are not
   BSD-licensed (version table flag F-5). SyncSpace uses the server unmodified
   as a network service and restricts itself to commands also available in

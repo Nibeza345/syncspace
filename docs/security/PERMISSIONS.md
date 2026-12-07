@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | Design for MVP (M1–M5) |
-| Version | 1.0 (2026-12-07) |
+| Status | Design for MVP (M1–M5, MR) |
+| Version | 1.1 (2026-12-07) — DM restore and last-member rules |
 | Related | [ADR 0005](../adr/0005-authorization-policy-module.md) · [API](../api/API.md) · [Threat model](THREAT_MODEL.md) · [Schema](../database/SCHEMA.md) |
 
 ## 1. Model
@@ -98,13 +98,13 @@ Legend: ✅ allowed · ❌ denied · ◐ allowed only under the stated condition
 | `channel.browse` | ✅ | ✅ | ✅ | ❌ | Lists public channels |
 | `conversation.read` | ◐ | ◐ | ◐ | ◐ | Conv. member; **or** public channel and role ≥ member (preview without joining). Covers metadata, member list and message history |
 | `channel.join` | ✅ | ✅ | ✅ | ❌ | Public channels only |
-| `channel.leave` | ◐ | ◐ | ◐ | ◐ | Conv. member; not the default channel |
+| `channel.leave` | ◐ | ◐ | ◐ | ◐ | Conv. member; not the default channel; not the last member of a private channel (`LAST_MEMBER`) |
 | `channel.update` | ◐ | ◐ | ◐ | ❌ | Owner/admin who can read; or the channel's creator while a conv. member |
 | `channel.archive` | ◐ | ◐ | ◐ | ❌ | Same as `channel.update`; not the default channel |
 | `channel.delete` | ◐ | ◐ | ◐ | ❌ | Same as `channel.update`; not the default channel |
 | `channel.member.add` | ◐ | ◐ | ◐ | ❌ | Actor is a conv. member (for public channels owner/admin need not be). Target must be a workspace member |
-| `channel.member.remove` | ◐ | ◐ | ◐ | ❌ | Same as `channel.update`. Not on the default channel for non-guests |
-| `dm.create` | ✅ | ✅ | ✅ | ❌ | All participants must be workspace members. Guests may be included by others |
+| `channel.member.remove` | ◐ | ◐ | ◐ | ❌ | Same as `channel.update`. Not on the default channel for non-guests. Not the last member of a private channel (`LAST_MEMBER`) |
+| `dm.create` | ✅ | ✅ | ✅ | ❌ | All participants must be current workspace members. Guests may be included by others. If the conversation already exists, it is returned and the requester's membership row is restored if missing (rule below) |
 | `message.send` | ◐ | ◐ | ◐ | ◐ | Conv. member and the conversation is not archived |
 | `message.edit` | ◐ | ◐ | ◐ | ◐ | Author only, still a conv. member, message not deleted, conversation not archived |
 | `message.delete.own` | ◐ | ◐ | ◐ | ◐ | Author, still a conv. member |
@@ -116,6 +116,28 @@ Legend: ✅ allowed · ❌ denied · ◐ allowed only under the stated condition
 Direct and group messages have no managers: nobody can rename, archive, delete
 or change the membership of one (PRD A-06). A participant who is removed from
 the workspace loses access; the conversation continues for the others.
+
+**DM membership restore.** `dm.create` for a participant set whose
+conversation already exists returns that conversation. If the requester's
+`conversation_members` row is missing (they left or were removed from the
+workspace and have since rejoined), it is re-created, provided the requester
+is a current workspace member and one of the participants the conversation
+was keyed on. Their read position is set to the current head, so earlier
+messages are readable but not unread. The policy still requires `dm.create`
+(role ≥ member): a returning **guest** cannot restore a DM themselves; another
+participant cannot do it for them either, because only the requester's own
+row is restored. A guest regains a DM only by being included in a new group
+with a different participant set.
+
+**Last member of a private channel.** A private channel always has at least
+one member. The last member cannot leave or be removed from the channel
+(`LAST_MEMBER`); they archive or delete it instead (`channel.archive`,
+`channel.delete`, which the creator and owners/admins who are members hold;
+a last member who holds neither asks an owner or admin to be added, or stays).
+If the last member's workspace membership ends, the channel is soft-deleted
+by the system in the same transaction and an audit entry
+`conversation.orphan_deleted` is written. Nobody gains access to the
+channel's content through this path.
 
 ### 4.3 Documents
 

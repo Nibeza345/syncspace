@@ -46,7 +46,7 @@ permission at workspace level.
 | [docs/api/REALTIME_PROTOCOL.md](docs/api/REALTIME_PROTOCOL.md) | WebSocket handshake, envelope, events, resync |
 | [docs/security/THREAT_MODEL.md](docs/security/THREAT_MODEL.md) | Assets, trust boundaries, STRIDE analysis, mitigations |
 | [docs/security/PERMISSIONS.md](docs/security/PERMISSIONS.md) | Role × action matrix |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Milestones M1–M10 with acceptance criteria; MVP cut after M5 |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Milestones M1–M5, MR and M6–M10 with acceptance criteria; MVP cut after MR |
 | [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md) | Current phase, decisions, open defects, next task |
 | [CLAUDE.md](CLAUDE.md) | Standing instructions for AI-assisted development sessions |
 

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5); deferred tables sketched in §6 |
-| Version | 1.0 (2026-12-07) |
+| Version | 1.1 (2026-12-07) — composite tenant keys completed; DM restore and last-member rules |
 | Engine | PostgreSQL 18 (one database, schema `public`; pg-boss owns schema `pgboss`) |
 | Related | [ADR 0006](../adr/0006-drizzle-orm.md) · [ADR 0009](../adr/0009-message-ordering.md) · [ADR 0013](../adr/0013-uuidv7-and-tenant-keys.md) · [API](../api/API.md) |
 
@@ -20,7 +20,10 @@
   Where a child references a parent inside the same workspace, the foreign key
   is **composite** — `(workspace_id, parent_id) → parent(workspace_id, id)` —
   so the database itself rejects a row that points across tenants. Parents
-  therefore have a `UNIQUE (workspace_id, id)` constraint.
+  therefore have a `UNIQUE (workspace_id, id)` constraint. There are no
+  exceptions among tenant-owned tables: every reference from one tenant-owned
+  row to another is composite. References to `users` are simple, because
+  users are not tenant-owned.
 - **Enums** are PostgreSQL enum types (listed in §2).
 - **Text limits** are `CHECK (char_length(col) <= n)` on `text` columns.
 - **Case-insensitive uniqueness** uses unique indexes on `lower(col)`.
@@ -150,8 +153,8 @@ erDiagram
         timestamptz deleted_at
     }
     message_mentions {
-        uuid message_id PK
-        uuid user_id PK
+        uuid message_id PK, FK
+        uuid user_id PK, FK
         uuid workspace_id FK
     }
     notifications {
@@ -174,12 +177,14 @@ erDiagram
         document_role role
     }
     document_states {
-        uuid document_id PK
+        uuid document_id PK, FK
+        uuid workspace_id FK
         bytea state
     }
     document_snapshots {
         uuid id PK
         uuid document_id FK
+        uuid workspace_id FK
         snapshot_kind kind
         bytea state
     }
@@ -391,6 +396,9 @@ read state, sequencing and realtime topics have one implementation.
 - Unique: `(workspace_id, id)` — target of composite FKs.
 - Unique: `conversations_channel_name_key (workspace_id, lower(name)) WHERE kind = 'channel' AND deleted_at IS NULL` — channel name uniqueness; lookup by name.
 - Unique: `conversations_dm_key (workspace_id, dm_key) WHERE dm_key IS NOT NULL` — DM de-duplication on create.
+  The key is computed once, at creation, from the participant set and never
+  changes, even if a participant's `conversation_members` row later
+  disappears. See "DM membership restore" in §4.12.
 - Unique: `conversations_default_key (workspace_id) WHERE is_default` — one default channel per workspace; auto-join lookup.
 - Index: `conversations_public_idx (workspace_id, name) WHERE kind = 'channel' AND visibility = 'public' AND deleted_at IS NULL` — browse public channels.
 - Index: `conversations_deleted_at_idx (deleted_at) WHERE deleted_at IS NOT NULL` — purge job.
@@ -413,6 +421,39 @@ read state, sequencing and realtime topics have one implementation.
 - Index: `conversation_members_user_idx (workspace_id, user_id)` — "my conversations in this workspace" (sidebar); FK cascade.
 - Hard delete.
 
+**DM membership restore.** A participant's row in a `dm` or `group_dm` can go
+missing: removal from the workspace cascades it away, and the person may later
+rejoin. The conversation and its `dm_key` remain. When `dm.create` resolves to
+an existing `dm_key`, the service — in the same transaction — inserts the
+**requester's** `conversation_members` row if it is missing, provided the
+requester (a) is a current workspace member and (b) is one of the participants
+the key was computed from (which holds by construction, because the key is
+computed from the requester plus the requested users). The restored row gets
+`last_read_sequence = conversations.last_message_sequence` (the current head),
+so nothing sent before or during the absence counts as unread, and
+`last_read_at = now()`. Rows of *other* participants are never restored on
+their behalf; each returns by creating the DM themselves. History from before
+the absence is visible again, as it would be to any member.
+
+**Last member of a private channel.** A private channel (`kind = 'channel'`,
+`visibility = 'private'`) must never become unreachable with zero members:
+
+- *Leaving*: the last remaining member cannot leave
+  (`409 LAST_MEMBER`); they must archive or delete the channel instead. The
+  same error applies when the last member is the target of a member-removal
+  request on the channel.
+- *Removal from the workspace*: when a workspace membership ends (removal,
+  leave, or organization-member removal), the service first finds private
+  channels in which that user is the only member and soft-deletes them
+  (`deleted_at = now()`) in the same transaction, before the cascade removes
+  the membership rows. One `audit_log` entry per channel is written with
+  action `conversation.orphan_deleted`, the acting user (or none for system
+  actions) and the channel ID. The normal 30-day purge then applies.
+- The check and the delete run under a row lock on the conversation
+  (`SELECT … FOR UPDATE`), so two concurrent leaves cannot both succeed.
+- Public channels may have zero members (anyone with the role can still
+  join). DMs and group DMs cannot be left at all.
+
 ### 4.13 `messages`
 
 | Column | Type | Null | Default | Notes |
@@ -431,6 +472,7 @@ read state, sequencing and realtime topics have one implementation.
 | `created_at` | timestamptz | NN | `now()` | |
 
 - FK `(workspace_id, conversation_id) → conversations(workspace_id, id)` ON DELETE CASCADE.
+- Unique: `messages_workspace_id_key (workspace_id, id)` — target of the composite FKs from `message_mentions` and `notifications`.
 - Unique: `messages_conversation_sequence_key (conversation_id, sequence) INCLUDE (author_id, deleted_at)` — history pages (`ORDER BY sequence DESC`), and index-only unread counts.
 - Unique: `messages_idempotency_key (conversation_id, author_id, client_message_id)` — duplicate-send detection.
 - Index: `messages_conversation_updated_idx (conversation_id, updated_sequence)` — resync "everything changed after N".
@@ -448,11 +490,12 @@ conversation when it was sent or edited).
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
-| `message_id` | uuid | NN | | PK part; FK → `messages(id)` ON DELETE CASCADE |
+| `message_id` | uuid | NN | | PK part |
 | `user_id` | uuid | NN | | PK part; FK → `users(id)` ON DELETE CASCADE |
-| `workspace_id` | uuid | NN | | FK → `workspaces(id)` ON DELETE CASCADE. Copied from the message in the same transaction |
+| `workspace_id` | uuid | NN | | |
 | `created_at` | timestamptz | NN | `now()` | |
 
+- FK `(workspace_id, message_id) → messages(workspace_id, id)` ON DELETE CASCADE.
 - PK `(message_id, user_id)` — load mentions with a message; diff on edit.
 - Hard delete.
 
@@ -466,12 +509,13 @@ conversation when it was sent or edited).
 | `kind` | notification_kind | NN | | `mention` in the MVP |
 | `actor_id` | uuid | NN | | FK → `users(id)` ON DELETE CASCADE |
 | `conversation_id` | uuid | NN | | |
-| `message_id` | uuid | NN | | FK → `messages(id)` ON DELETE CASCADE |
+| `message_id` | uuid | NN | | |
 | `read_at` | timestamptz | null | | |
 | `created_at` | timestamptz | NN | `now()` | |
 
 - FK `(workspace_id, user_id) → workspace_members(workspace_id, user_id)` ON DELETE CASCADE.
 - FK `(workspace_id, conversation_id) → conversations(workspace_id, id)` ON DELETE CASCADE.
+- FK `(workspace_id, message_id) → messages(workspace_id, id)` ON DELETE CASCADE.
 - Unique: `notifications_dedupe_key (user_id, message_id, kind)` — makes the fan-out job idempotent.
 - Index: `notifications_user_idx (user_id, workspace_id, id DESC)` — notification list, newest first, keyset on `id`.
 - Index: `notifications_unread_idx (user_id, workspace_id) WHERE read_at IS NULL` — unread badge count.
@@ -521,7 +565,7 @@ The current merged Yjs state of each document.
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
-| `document_id` | uuid | NN | | PK; FK → `documents(id)` ON DELETE CASCADE |
+| `document_id` | uuid | NN | | PK |
 | `workspace_id` | uuid | NN | | |
 | `state` | bytea | NN | | `Y.encodeStateAsUpdate(doc)` |
 | `size_bytes` | integer | NN | | `CHECK (size_bytes <= 5242880)` |
@@ -529,6 +573,7 @@ The current merged Yjs state of each document.
 | `last_snapshot_at` | timestamptz | null | | |
 | `updated_at` | timestamptz | NN | `now()` | |
 
+- FK `(workspace_id, document_id) → documents(workspace_id, id)` ON DELETE CASCADE.
 - PK `(document_id)` — load on open, upsert on store.
 - Index: `document_states_snapshot_idx (last_snapshot_at NULLS FIRST) WHERE snapshot_pending` — the `documents.snapshot` job's work list.
 - A row is created on the first store; a document with no row is empty.
@@ -538,7 +583,7 @@ The current merged Yjs state of each document.
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
 | `id` | uuid | NN | `uuidv7()` | PK |
-| `document_id` | uuid | NN | | FK → `documents(id)` ON DELETE CASCADE |
+| `document_id` | uuid | NN | | |
 | `workspace_id` | uuid | NN | | |
 | `kind` | snapshot_kind | NN | | |
 | `label` | text | null | | ≤ 120 chars; manual snapshots |
@@ -547,6 +592,7 @@ The current merged Yjs state of each document.
 | `created_by` | uuid | null | | FK → `users(id)` ON DELETE SET NULL. Null for `auto` |
 | `created_at` | timestamptz | NN | `now()` | |
 
+- FK `(workspace_id, document_id) → documents(workspace_id, id)` ON DELETE CASCADE.
 - Index: `document_snapshots_document_idx (document_id, id DESC)` — version history list; retention pruning.
 - Retention (`snapshots.prune`, daily): `auto` — keep all for 24 hours, then
   the newest per day for 30 days; `pre_restore` — 30 days; `manual` — kept

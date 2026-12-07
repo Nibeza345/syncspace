@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | Design for MVP (M1–M5) |
-| Version | 1.0 (2026-12-07) |
+| Status | Design for MVP (M1–M5, MR) |
+| Version | 1.1 (2026-12-07) — `LAST_MEMBER`, DM restore, health paths |
 | Related | [ADR 0003](../adr/0003-rest-api-and-zod-contracts.md) · [Permissions](../security/PERMISSIONS.md) · [Schema](../database/SCHEMA.md) · [Realtime protocol](REALTIME_PROTOCOL.md) |
 
 ## 1. Conventions
@@ -71,6 +71,7 @@ are bounded by a hard product limit stated on the endpoint.
 | 409 | `ALREADY_MEMBER` | Target is already a member |
 | 409 | `LAST_OWNER` | Would leave an organization or workspace without an owner |
 | 409 | `LAST_MANAGER` | Would leave a document without a manager |
+| 409 | `LAST_MEMBER` | Would leave a private channel without a member; archive or delete it instead |
 | 409 | `CONVERSATION_ARCHIVED` | Write to an archived conversation |
 | 409 | `DEFAULT_CHANNEL` | Archive, delete or leave attempted on the default channel |
 | 409 | `SYNC_RESET_REQUIRED` | Resync range too large; reload from the newest page |
@@ -189,7 +190,7 @@ publishes a `session.revoked` control event so open sockets close
 | DELETE | `/organizations/{organizationId}` | Session | `org.delete` | — | `204` (soft delete; all live connections for its workspaces are revoked) | `NOT_FOUND`, `FORBIDDEN` | `organizations`, `audit_log` | `admin` |
 | GET | `/organizations/{organizationId}/members` | Session | `org.member.list` | cursor | `200` list of `{ "user": User + "email", "role", "createdAt" }` | `NOT_FOUND`, `FORBIDDEN` | `organization_members`, `users` | `read` |
 | PATCH | `/organizations/{organizationId}/members/{userId}` | Session | `org.member.update` | `{ "role": "owner" }` | `200` updated member | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `organization_members`, `audit_log` | `admin` |
-| DELETE | `/organizations/{organizationId}/members/{userId}` | Session | `org.member.remove` | — | `204` (removes all workspace memberships in the organization; revokes live connections) | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `organization_members`, `workspace_members`, `document_members`, `audit_log` | `admin` |
+| DELETE | `/organizations/{organizationId}/members/{userId}` | Session | `org.member.remove` | — | `204` (removes all workspace memberships in the organization, applying the same document-transfer and orphaned-private-channel rules as workspace member removal; revokes live connections) | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `organization_members`, `workspace_members`, `conversations`, `document_members`, `audit_log` | `admin` |
 | GET | `/organizations/{organizationId}/workspaces` | Session | `org.workspace.list` | unpaged (limit 50 workspaces per organization) | `200 { "data": [Workspace] }` — `role` is `null` for workspaces an organization owner has not joined | `NOT_FOUND` | `workspaces`, `workspace_members` | `read` |
 | POST | `/organizations/{organizationId}/workspaces` | Session | `org.workspace.create` | `{ "name": "Design", "slug": "design" }` | `201 { "data": Workspace }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN`, `LIMIT_REACHED` | `workspaces`, `workspace_members`, `conversations`, `conversation_members`, `audit_log` | `admin` |
 | GET | `/organizations/{organizationId}/audit-log` | Session | `org.audit.read` | cursor | `200` list of AuditEntry (entries with no workspace) | `NOT_FOUND`, `FORBIDDEN` | `audit_log` | `read` |
@@ -204,8 +205,8 @@ publishes a `session.revoked` control event so open sockets close
 | POST | `/workspaces/{workspaceId}/claim` | Session | `org.workspace.claim` | — | `200 { "data": Workspace }` with `role: "owner"` | `NOT_FOUND`, `FORBIDDEN` | `workspaces`, `organization_members`, `workspace_members`, `conversation_members`, `audit_log` | `admin` |
 | GET | `/workspaces/{workspaceId}/members` | Session | `member.list` | cursor; `role?` filter; `query?` name prefix (mention autocomplete) | `200` list of WorkspaceMember (filtered for guests) | `NOT_FOUND` | `workspace_members`, `users`, `conversation_members`, `document_members` | `read` |
 | PATCH | `/workspaces/{workspaceId}/members/{userId}` | Session | `member.role.update` | `{ "role": "admin" }` | `200 { "data": WorkspaceMember }` | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `workspace_members`, `conversation_members`, `audit_log` | `admin` |
-| DELETE | `/workspaces/{workspaceId}/members/{userId}` | Session | `member.remove` | — | `204`. In one transaction: documents solely managed by the target get the caller as manager; the membership row is deleted (cascading to conversation memberships, document grants, notifications). Then live connections are revoked | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `workspace_members`, `conversation_members`, `document_members`, `notifications`, `audit_log` | `admin` |
-| POST | `/workspaces/{workspaceId}/leave` | Session | `workspace.leave` | `{ "transferDocumentsTo"?: "uuid" }` — required if the caller is the only manager of any document | `204` | `NOT_FOUND`, `LAST_OWNER`, `LAST_MANAGER` | `workspace_members`, `conversation_members`, `document_members`, `notifications`, `audit_log` | `admin` |
+| DELETE | `/workspaces/{workspaceId}/members/{userId}` | Session | `member.remove` | — | `204`. In one transaction: documents solely managed by the target get the caller as manager; private channels whose only member is the target are soft-deleted (audited as `conversation.orphan_deleted`); the membership row is deleted (cascading to conversation memberships, document grants, notifications). Then live connections are revoked | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `workspace_members`, `conversations`, `conversation_members`, `document_members`, `notifications`, `audit_log` | `admin` |
+| POST | `/workspaces/{workspaceId}/leave` | Session | `workspace.leave` | `{ "transferDocumentsTo"?: "uuid" }` — required if the caller is the only manager of any document | `204`. Private channels whose only member is the caller are soft-deleted (audited) | `NOT_FOUND`, `LAST_OWNER`, `LAST_MANAGER` | `workspace_members`, `conversations`, `conversation_members`, `document_members`, `notifications`, `audit_log` | `admin` |
 | GET | `/workspaces/{workspaceId}/audit-log` | Session | `audit.read` | cursor; `action?`, `actorId?` filters | `200` list of AuditEntry | `NOT_FOUND`, `FORBIDDEN` | `audit_log` | `read` |
 
 ### 4.4 Invitations
@@ -233,17 +234,17 @@ in the fragment and in `sessionStorage` until acceptance.
 | GET | `/workspaces/{workspaceId}/conversations` | Session | `workspace.read` | unpaged (limit 500 memberships per user per workspace) | `200 { "data": [ConversationSummary] }` — every conversation the caller is a member of, with unread and mention counts. This is also the "heads" list used after reconnect | `NOT_FOUND` | `conversation_members`, `conversations`, `messages`, `notifications` | `read` |
 | GET | `/workspaces/{workspaceId}/channels` | Session | `channel.browse` | cursor; `query?` name prefix | `200` list of `{ "conversation": Conversation, "isMember": true, "memberCount": 14 }` for public channels | `NOT_FOUND`, `FORBIDDEN` | `conversations`, `conversation_members` | `read` |
 | POST | `/workspaces/{workspaceId}/channels` | Session | `channel.create` | `{ "name": "launch", "visibility": "private", "topic"?: "…", "memberIds"?: ["uuid"] }` | `201 { "data": Conversation }` — creator is added as a member | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN`, `LIMIT_REACHED` | `conversations`, `conversation_members`, `workspace_members`, `audit_log` | `write` |
-| POST | `/workspaces/{workspaceId}/dms` | Session | `dm.create` | `{ "userIds": ["uuid"] }` — 1 ID creates a `dm`, 2–8 a `group_dm` | `201 { "data": Conversation }`, or `200` with the existing conversation for the same participant set | `NOT_FOUND`, `FORBIDDEN` | `conversations`, `conversation_members`, `workspace_members` | `write` |
+| POST | `/workspaces/{workspaceId}/dms` | Session | `dm.create` | `{ "userIds": ["uuid"] }` — 1 ID creates a `dm`, 2–8 a `group_dm` | `201 { "data": Conversation }`, or `200` with the existing conversation for the same participant set. In the `200` case the caller's membership row is restored if it is missing, with `lastReadSequence` set to the current head (SCHEMA §4.12) | `NOT_FOUND` (a listed user is not a current workspace member), `FORBIDDEN` | `conversations`, `conversation_members`, `workspace_members` | `write` |
 | GET | `/conversations/{conversationId}` | Session | `conversation.read` | — | `200 { "data": { "conversation": Conversation, "isMember": true, "lastReadSequence": 400 } }` | `NOT_FOUND` | `conversations`, `conversation_members`, `workspace_members` | `read` |
 | PATCH | `/conversations/{conversationId}` | Session | `channel.update` | `{ "name"?, "topic"?, "visibility"? }` — `visibility` may change from public to private only | `200 { "data": Conversation }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN`, `DEFAULT_CHANNEL` | `conversations`, `audit_log` | `write` |
 | POST | `/conversations/{conversationId}/archive` | Session | `channel.archive` | — | `200 { "data": Conversation }` | `NOT_FOUND`, `FORBIDDEN`, `DEFAULT_CHANNEL` | `conversations`, `audit_log` | `write` |
 | POST | `/conversations/{conversationId}/unarchive` | Session | `channel.archive` | — | `200 { "data": Conversation }` | `NOT_FOUND`, `FORBIDDEN` | `conversations`, `audit_log` | `write` |
 | DELETE | `/conversations/{conversationId}` | Session | `channel.delete` | — | `204` (soft delete; subscriptions revoked) | `NOT_FOUND`, `FORBIDDEN`, `DEFAULT_CHANNEL` | `conversations`, `audit_log` | `admin` |
 | POST | `/conversations/{conversationId}/join` | Session | `channel.join` | — | `200 { "data": ConversationSummary }` | `NOT_FOUND`, `FORBIDDEN`, `ALREADY_MEMBER`, `CONVERSATION_ARCHIVED` | `conversations`, `conversation_members` | `write` |
-| POST | `/conversations/{conversationId}/leave` | Session | `channel.leave` | — | `204` | `NOT_FOUND`, `DEFAULT_CHANNEL` | `conversation_members`, `notifications` | `write` |
+| POST | `/conversations/{conversationId}/leave` | Session | `channel.leave` | — | `204` | `NOT_FOUND`, `DEFAULT_CHANNEL`, `LAST_MEMBER` (last member of a private channel), `FORBIDDEN` (DMs and group DMs cannot be left) | `conversations`, `conversation_members`, `notifications` | `write` |
 | GET | `/conversations/{conversationId}/members` | Session | `conversation.read` | cursor | `200` list of `{ "user": User, "joinedAt" }` | `NOT_FOUND` | `conversation_members`, `users` | `read` |
 | POST | `/conversations/{conversationId}/members` | Session | `channel.member.add` | `{ "userIds": ["uuid"] }` (1–50) | `200 { "data": { "added": ["uuid"] } }` | `NOT_FOUND`, `FORBIDDEN`, `CONVERSATION_ARCHIVED` | `conversation_members`, `workspace_members`, `audit_log` | `write` |
-| DELETE | `/conversations/{conversationId}/members/{userId}` | Session | `channel.member.remove` | — | `204` (the target's subscription is revoked and their notifications for the conversation are deleted) | `NOT_FOUND`, `FORBIDDEN`, `DEFAULT_CHANNEL` | `conversation_members`, `notifications`, `audit_log` | `write` |
+| DELETE | `/conversations/{conversationId}/members/{userId}` | Session | `channel.member.remove` | — | `204` (the target's subscription is revoked and their notifications for the conversation are deleted) | `NOT_FOUND`, `FORBIDDEN`, `DEFAULT_CHANNEL`, `LAST_MEMBER` | `conversations`, `conversation_members`, `notifications`, `audit_log` | `write` |
 
 ### 4.6 Messages
 
@@ -315,8 +316,11 @@ Ticket semantics are specified in
 
 | Method | Path | Response | Notes |
 |---|---|---|---|
-| GET | `/api/health` | `200 { "status": "ok" }` | Liveness; touches nothing |
-| GET | `/api/ready` | `200` or `503` with per-dependency status | Checks PostgreSQL and Redis; exposed only on the internal network |
+| GET | `/api/health/live` | `200 { "status": "ok" }` | Liveness; touches nothing |
+| GET | `/api/health/ready` | `200 { "status": "ok", "checks": { "postgres": "ok", "redis": "ok" } }` or `503` with `"status": "unavailable"` and each check `"ok"` or `"fail"` | Checks PostgreSQL and Redis. Exposes status words only: no versions, hostnames or error text |
+
+Both carry `Cache-Control: no-store`. `realtime` and `worker` expose the same
+two checks as `/healthz` and `/readyz` on their private port.
 
 ## 5. Product limits
 

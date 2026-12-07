@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Approved design for MVP (M1–M5) |
+| Status | Approved design for MVP (M1–M5, MR) |
 | Version | 1.0 (2026-12-07) |
 | Related | [PRD](../product/PRD.md) · [ADR index](../adr/README.md) · [Schema](../database/SCHEMA.md) · [API](../api/API.md) · [Realtime protocol](../api/REALTIME_PROTOCOL.md) · [Threat model](../security/THREAT_MODEL.md) |
 
@@ -393,7 +393,7 @@ role changes and session revocation; the full table is in
 |---|---|
 | `web` | Stateless. Add instances behind the load balancer; no sticky sessions (sessions are in PostgreSQL). |
 | `realtime` gateway | Stateless apart from its sockets. Any instance can serve any user. Fan-out uses Redis pub/sub: channels `rt:conv:{id}`, `rt:ws:{id}`, `rt:user:{id}` and `rt:control`. An instance subscribes to a channel only while it has a local subscriber, so Redis traffic scales with active topics, not with instance count squared. No sticky sessions. |
-| `realtime` collaboration | Each open document needs its updates shared between instances. With one instance (default MVP deployment) nothing is needed. With several, `@hocuspocus/extension-redis` synchronizes documents across instances over Redis pub/sub, and stores are serialized with its lock. Fallback if that proves unreliable in the M5 test: route `/collab` by consistent hash of the document ID at the proxy. |
+| `realtime` collaboration | Each open document needs its updates shared between instances. With one instance (default MVP deployment) nothing is needed. With several, `@hocuspocus/extension-redis` synchronizes documents across instances over Redis pub/sub, and stores are serialized with its lock. Fallback if that proves unreliable in the MR test: route `/collab` by consistent hash of the document ID at the proxy. |
 | `worker` | pg-boss gives each job to one worker; add instances for throughput. Scheduled jobs are deduplicated by pg-boss. |
 | PostgreSQL | Single primary, vertical scaling first. Connection budget: each process uses a pool (`web` 10, `realtime` 10, `worker` 5 per instance); a pooler (PgBouncer, transaction mode) is added when the instance count requires it. pg-boss and `LISTEN`-free design keep the app pooler-compatible. Read replicas are not used in the MVP. |
 | Redis | Single instance. Pub/sub volume at MVP scale is far below one node's capacity. Loss is tolerated by design. |
@@ -408,7 +408,7 @@ Known limits and the plan beyond them:
 - Split of gateway and collaboration into separate processes is possible
   without code changes to the domain packages if their scaling needs diverge.
 
-NFR-007 is verified in M5 with two `web` and two `realtime` instances.
+NFR-007 is verified in MR with two `web` and two `realtime` instances.
 
 ## 10. Caching policy for authenticated routes
 
@@ -469,11 +469,12 @@ one trace covers `POST message → commit → publish → gateway fan-out` and
 
 ### 11.4 Health
 
-- `web`: `/api/health` (liveness), `/api/ready` (PostgreSQL and Redis).
+- `web`: `/api/health/live` (liveness), `/api/health/ready` (PostgreSQL and
+  Redis). Responses carry status words only.
 - `realtime`, `worker`: `/healthz`, `/readyz` on the private port.
   `realtime` reports not-ready while draining.
 
-### 11.5 Dashboards and alerts (delivered in M5)
+### 11.5 Dashboards and alerts (delivered in MR)
 
 Dashboards: API overview, messaging pipeline, realtime gateway, collaboration,
 jobs, database and Redis.
@@ -530,7 +531,7 @@ Full analysis: [THREAT_MODEL.md](../security/THREAT_MODEL.md).
 PostgreSQL and Redis on a host that supports long-lived WebSocket connections
 (a VM or container platform; not a serverless functions platform, which cannot
 host `realtime`). The choice of provider does not affect this design and is
-made at the M5 release gate.
+made at the start of milestone MR.
 
 **Assumption AR-3**: the app and realtime endpoints are served from two
 subdomains of one registrable domain (for example `app.` and `rt.`), both
@@ -592,7 +593,7 @@ because it also moves when a pre-release is published).
 | F-1 | **Drizzle 1.0 is at release-candidate stage** (`1.0.0-rc.6`). | Decision 6 requires the stable line, so SyncSpace pins `drizzle-orm` 0.45.x / `drizzle-kit` 0.31.x. A migration to 1.0 is expected during the project; it is scheduled as a task after 1.0 has been stable for 30 days, and the schema avoids APIs documented as changing. Not a pre-release dependency today. |
 | F-2 | **TypeScript 7 is a new major** (native compiler). | It is the stable `latest`. Compatibility of Next.js 16.5, Drizzle Kit and Vitest tooling with TypeScript 7 is verified in the first task of M1. Fallback: pin `typescript` 6.0.3 (latest 6.x), which needs no design change. |
 | F-3 | **`y-prosemirror` is not used directly.** Its last publish was 2025-07-03 (1.3.7), about 17 months ago. | Tiptap 3 depends on its own maintained binding `@tiptap/y-tiptap` instead, so the low activity of `y-prosemirror` does not affect SyncSpace. Recorded because decision 10 implies a Yjs–ProseMirror binding. |
-| F-4 | **`@hocuspocus/extension-redis` pins `ioredis ~5.6.1`**, while SyncSpace's own client is `ioredis` 6.1.1. | Two major versions of `ioredis` would coexist in `realtime` when the extension is enabled. pnpm isolates them and they do not share objects, so this is acceptable; it is re-checked when multi-instance collaboration is tested in M5. |
+| F-4 | **`@hocuspocus/extension-redis` pins `ioredis ~5.6.1`**, while SyncSpace's own client is `ioredis` 6.1.1. | Two major versions of `ioredis` would coexist in `realtime` when the extension is enabled. pnpm isolates them and they do not share objects, so this is acceptable; it is re-checked when multi-instance collaboration is tested in MR. |
 | F-5 | **Redis server licensing.** Redis 7.4 and later are not BSD-licensed; Redis 8 is offered under RSALv2, SSPLv1 or AGPLv3. | SyncSpace uses Redis as an unmodified network service and does not distribute it, which all three options permit. To keep the option of a permissive licence, only commands also present in Valkey (BSD-3-Clause) are used, and CI runs the integration suite against Valkey as well. |
 | F-6 | `better-auth` and the Tiptap packages publish very frequently (both had releases on the verification date). | Healthy maintenance, but exact versions are pinned and upgraded deliberately, with the E2E suite as the gate. |
 

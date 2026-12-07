@@ -1,14 +1,19 @@
 # SyncSpace — Project Status
 
-_Last updated: 2026-12-07 (end of Phase 0)_
+_Last updated: 2026-12-07 (M1a in progress: Phase 0 corrections applied)_
 
 ## Current phase
 
-**Phase 0 — discovery, architecture and planning: complete.**
-The repository contains documentation only. No application code,
-dependencies, containers or CI configuration exist yet.
+**M1a — Phase 0 corrections, toolchain, scaffold, database, CI: in progress.**
 
-**Next phase: M1 — Foundation and identity** (not started).
+M1 is delivered in two parts:
+
+- **M1a**: documentation corrections from the Phase 0 review, toolchain
+  spike, repository scaffold, local infrastructure, database baseline and
+  roles, three process skeletons with health checks, CI pipeline.
+- **M1b**: Better Auth (sign-up, sign-in, sessions), the cross-cutting HTTP
+  layer (error envelope, Origin check, CSP, rate limiting), profile endpoints
+  and the design system foundation.
 
 ## Completed phases
 
@@ -20,12 +25,25 @@ dependencies, containers or CI configuration exist yet.
 
 | Milestone | State | Notes |
 |---|---|---|
-| M1 Foundation and identity | Not started | Next |
+| M1a Toolchain, scaffold, database, CI | In progress | |
+| M1b Identity, HTTP layer, design system | Not started | Next after M1a |
 | M2 Tenancy and authorization | Not started | |
 | M3 Messaging and realtime delivery | Not started | |
 | M4 Collaborative documents | Not started | |
-| M5 Presence, notifications, release gate | Not started | MVP cut follows |
+| M5 Presence, typing and notifications | Not started | |
+| MR MVP hardening and release | Not started | MVP cut follows; ends with tag `v0.1.0` |
 | M6 – M10 | Not started | Post-MVP |
+
+## Phase 0 review corrections (applied 2026-12-07)
+
+| # | Correction | Files |
+|---|---|---|
+| 1 | M5 reduced to presence, typing and notifications; new milestone MR (MVP hardening and release) holds the release gate and maps all NFRs | ROADMAP, PRD §7–§8, ARCHITECTURE, THREAT_MODEL, ADR 0011, ADR 0014, README |
+| 2 | M1 gains the design system foundation and production container image builds in CI | ROADMAP |
+| 3 | `message_mentions`, `notifications.message_id`, `document_states` and `document_snapshots` use composite tenant foreign keys; `messages` gains `UNIQUE (workspace_id, id)` | SCHEMA, ADR 0013 |
+| 4 | DM membership restore on `dm.create`; last member of a private channel cannot leave, and the channel is soft-deleted if that member leaves the workspace; new error `LAST_MEMBER` | SCHEMA §4.11–4.12, PERMISSIONS §4.2, API §1.3, §4.2, §4.3, §4.5, ROADMAP M3 |
+| 5 | Two more items to verify (document size rejection, sweep cost) | this file, ROADMAP M3 |
+| — | Health endpoints renamed to `/api/health/live` and `/api/health/ready` to match the M1a brief | API §4.10, ARCHITECTURE §11.4 |
 
 ## Decisions
 
@@ -76,7 +94,9 @@ Each has an owner (the developer) and a milestone; none blocks starting M1.
 | Better Auth can store session credentials hashed | Would close residual risk R-2 | M1 | Keep R-2 as accepted |
 | pg-boss schema installation can run in the migration step with runtime migration off | Keeps "no DDL from app processes" | M1 | Grant the app role the `pgboss` schema only |
 | Hocuspocus 4 attaches to a shared HTTP server; provider fetches a fresh ticket per reconnect | Library integration details | M4, first task | Second port in the same process |
-| `@hocuspocus/extension-redis` works across two instances alongside `ioredis` 6 | Extension pins `ioredis` 5.6 | M5 | Route `/collab` by document ID |
+| `@hocuspocus/extension-redis` works across two instances alongside `ioredis` 6 | Extension pins `ioredis` 5.6 | MR | Route `/collab` by document ID |
+| An update that pushes a document over 5 MiB can actually be rejected | By the time the server sees the size, Yjs has already merged the update into the in-memory document; a CRDT update cannot simply be un-applied | M4 spike, before feature work | Stop persisting the document, switch it to read-only for everyone, raise an alert; the last stored state under the limit stays valid |
+| The 60 s revalidation sweep uses batched queries per connection | A per-subscription query would cost up to 500 queries per connection per minute | M3 | Required design, not optional: one query for the session, one set-based query for all conversation subscriptions, one for workspace subscriptions. Record the measured cost for a connection with 500 subscriptions |
 
 ## Open defects
 
@@ -106,11 +126,11 @@ Known documentation limitations:
 
 ## Open questions for the product owner
 
-None blocks M1 – M4.
+None blocks M1 – M5.
 
 | Question | Needed by | Default if unanswered |
 |---|---|---|
-| Hosting provider and region for staging and production | Start of M5 | A single-region container host with managed PostgreSQL and Redis (AR-2) |
+| Hosting provider and region for staging and production | Start of MR | A single-region container host with managed PostgreSQL and Redis (AR-2) |
 | Project licence (README currently says all rights reserved) | Before the repository is made public | Remain all rights reserved |
 | Should workspace owners be able to read or export private content for compliance? The current design says no | Before M3 UI work on channel settings | Keep "no" |
 
