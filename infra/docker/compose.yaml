@@ -1,0 +1,59 @@
+# Local development and test infrastructure. Not a production configuration.
+#
+#   docker compose -f infra/docker/compose.yaml up -d --wait
+#   pnpm db:migrate
+#
+# Every port is bound to 127.0.0.1 only. The credentials below are fake,
+# local-only defaults that match .env.example; override them with environment
+# variables if you like.
+#
+# Valkey instead of Redis (same port, so nothing else changes):
+#   docker compose -f infra/docker/compose.yaml stop redis
+#   docker compose -f infra/docker/compose.yaml --profile valkey up -d --wait postgres valkey
+name: syncspace
+
+services:
+  postgres:
+    image: postgres:18.1
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-local-dev-only-superuser}
+      SYNCSPACE_OWNER_PASSWORD: ${SYNCSPACE_OWNER_PASSWORD:-local-dev-only-owner}
+      SYNCSPACE_APP_PASSWORD: ${SYNCSPACE_APP_PASSWORD:-local-dev-only-app}
+      SYNCSPACE_OWNER_CREATEDB: "true"
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./postgres/init-roles.sh:/docker-entrypoint-initdb.d/10-init-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready --username postgres --dbname syncspace"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  valkey:
+    profiles: ["valkey"]
+    image: valkey/valkey:8.1-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  postgres-data:

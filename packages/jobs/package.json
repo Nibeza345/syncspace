@@ -1,0 +1,25 @@
+{
+  "name": "@syncspace/jobs",
+  "version": "0.0.0",
+  "private": true,
+  "description": "pg-boss client, queues and schema installation",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "migrate": "node dist/cli/migrate.js"
+  },
+  "dependencies": {
+    "@syncspace/config": "workspace:*",
+    "@syncspace/contracts": "workspace:*",
+    "@syncspace/db": "workspace:*",
+    "pg-boss": "12.41.0"
+  }
+}

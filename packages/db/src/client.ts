@@ -1,0 +1,48 @@
+import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import pg from "pg";
+import * as schema from "./schema/index.js";
+
+export type Pool = pg.Pool;
+export type Database = NodePgDatabase<typeof schema>;
+
+export interface PoolOptions {
+  connectionString: string;
+  /** Shown in `pg_stat_activity`; use the process name. */
+  applicationName: string;
+  max?: number;
+  connectionTimeoutMs?: number;
+}
+
+/**
+ * Creates a connection pool. The pool never throws on idle-client errors:
+ * they are passed to `onError` so the owning process can log them.
+ */
+export function createPool(options: PoolOptions, onError?: (error: Error) => void): Pool {
+  const pool = new pg.Pool({
+    connectionString: options.connectionString,
+    application_name: options.applicationName,
+    max: options.max ?? 10,
+    connectionTimeoutMillis: options.connectionTimeoutMs ?? 2000,
+    idleTimeoutMillis: 30_000,
+  });
+  pool.on("error", (error) => onError?.(error));
+  return pool;
+}
+
+export function createDatabase(pool: Pool): Database {
+  return drizzle(pool, { schema });
+}
+
+/** Health probe: true when a trivial query succeeds. Never throws. */
+export async function pingDatabase(pool: Pool): Promise<boolean> {
+  try {
+    const result = await pool.query("SELECT 1 AS ok");
+    return result.rowCount === 1;
+  } catch {
+    return false;
+  }
+}
+
+export async function closePool(pool: Pool): Promise<void> {
+  await pool.end();
+}
