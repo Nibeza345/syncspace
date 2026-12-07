@@ -49,6 +49,16 @@ describe("rate limiter on Redis", () => {
     expect(keys.join()).not.toContain("person@example.test");
   });
 
+  it("decides in Redis from the very first request of a freshly created client", async () => {
+    const client = createRedisClient({ url: getTestEnv().redisUrl, connectionName: "rl-fresh" });
+    const limiter = new RateLimiter({ redis: client, prefix: createRedisTestPrefix() });
+    try {
+      expect((await limiter.consume(rule, "fresh")).store).toBe("redis");
+    } finally {
+      await closeRedisClient(client);
+    }
+  });
+
   it("falls back to memory when Redis goes away mid-flight", async () => {
     const client = createRedisClient({ url: getTestEnv().redisUrl, connectionName: "rl-fallback" });
     await waitForRedis(client);

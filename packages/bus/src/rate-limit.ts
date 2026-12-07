@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { RedisClient } from "./index.js";
+import { waitForRedis, type RedisClient } from "./index.js";
 
 /** One limit: at most `limit` requests per sliding `windowMs`. */
 export interface RateLimitRule {
@@ -155,6 +155,12 @@ export interface RateLimiterOptions {
   onFallback?: (error: unknown) => void;
   /** Upper bound on keys in the memory fallback. */
   maxMemoryKeys?: number;
+  /**
+   * How long the first decision may wait for the initial connection, so that
+   * a freshly started process does not split its counts between the memory
+   * store and Redis. Waited for once; outages later fall back immediately.
+   */
+  startupWaitMs?: number;
   now?: () => number;
 }
 
@@ -167,6 +173,7 @@ export class RateLimiter {
   private readonly memory: MemoryStore;
   private readonly prefix: string;
   private readonly now: () => number;
+  private startup: Promise<void> | undefined;
 
   constructor(private readonly options: RateLimiterOptions) {
     this.memory = new MemoryStore(options.maxMemoryKeys ?? 50_000);
@@ -174,7 +181,17 @@ export class RateLimiter {
     this.now = options.now ?? Date.now;
   }
 
+  private awaitFirstConnection(): Promise<void> {
+    const { redis } = this.options;
+    this.startup ??=
+      redis.status === "ready" || redis.status === "end"
+        ? Promise.resolve()
+        : waitForRedis(redis, this.options.startupWaitMs ?? 1000).catch(() => undefined);
+    return this.startup;
+  }
+
   async consume(rule: RateLimitRule, key: string): Promise<RateLimitResult> {
+    await this.awaitFirstConnection();
     const now = this.now();
     const window = Math.floor(now / rule.windowMs);
     const elapsed = (now - window * rule.windowMs) / rule.windowMs;
