@@ -25,7 +25,14 @@ interface RequestContext {
   requestId: string;
 }
 
-const storage = new AsyncLocalStorage<RequestContext>();
+// One store per process, kept on globalThis: the Next.js server bundle and
+// the custom HTTP server can load this module twice, and both copies must see
+// the same request context.
+const STORE_KEY = Symbol.for("syncspace.observability.requestContext");
+const globalStore = globalThis as typeof globalThis & {
+  [STORE_KEY]?: AsyncLocalStorage<RequestContext>;
+};
+const storage = (globalStore[STORE_KEY] ??= new AsyncLocalStorage<RequestContext>());
 
 /** Runs `fn` with a request ID available to everything it calls. */
 export function runWithRequestId<T>(requestId: string, fn: () => T): T {

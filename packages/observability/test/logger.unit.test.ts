@@ -127,6 +127,17 @@ describe("request id", () => {
     }
   });
 
+  it("adds the current request id to every log line", async () => {
+    const { logger, last } = capture();
+    await runWithRequestId("req-abcdef12", async () => {
+      await Promise.resolve();
+      logger.info("inside");
+    });
+    expect(last().requestId).toBe("req-abcdef12");
+    logger.info("outside");
+    expect(last().requestId).toBeUndefined();
+  });
+
   it("exposes the id to nested async work", async () => {
     expect(currentRequestId()).toBeUndefined();
     await runWithRequestId("req-12345678", async () => {

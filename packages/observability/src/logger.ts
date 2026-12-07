@@ -1,5 +1,6 @@
 import { pino, stdSerializers, type DestinationStream, type Logger } from "pino";
 import { redactDeep } from "./redact.js";
+import { currentRequestId } from "./request-id.js";
 
 export type { Logger } from "pino";
 
@@ -52,6 +53,11 @@ export function createLogger(options: LoggerOptions): Logger {
         log: (object) => redactDeep(object),
       },
       serializers: { err: serializeError, error: serializeError },
+      // Every line written while a request is being handled carries its ID.
+      mixin: () => {
+        const requestId = currentRequestId();
+        return requestId === undefined ? {} : { requestId };
+      },
     },
     options.destination ?? pino.destination({ dest: 1, sync: true }),
   );
