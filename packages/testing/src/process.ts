@@ -39,10 +39,22 @@ export interface SpawnedProcess {
   kill: () => void;
 }
 
+export interface SpawnOptions {
+  /** Extra command-line arguments after the entry point. */
+  args?: string[];
+  /** Working directory of the child (default: this process's). */
+  cwd?: string;
+}
+
 /** Starts a built Node entry point as a child process with exactly `env`. */
-export function spawnProcess(entry: string, env: Record<string, string>): SpawnedProcess {
+export function spawnProcess(
+  entry: string,
+  env: Record<string, string>,
+  options: SpawnOptions = {},
+): SpawnedProcess {
   const useIpc = process.platform === "win32";
-  const child = spawn(process.execPath, [entry], {
+  const child = spawn(process.execPath, [entry, ...(options.args ?? [])], {
+    cwd: options.cwd,
     env: { PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "", ...env },
     stdio: useIpc ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
   });
