@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Approved design for MVP (M1–M5, MR) |
-| Version | 1.1 (2026-12-07) — M1b: custom web server, identity, own rate limiter |
+| Version | 1.2 (2026-12-07) — M1b: custom web server, identity, own rate limiter, design system |
 | Related | [PRD](../product/PRD.md) · [ADR index](../adr/README.md) · [Schema](../database/SCHEMA.md) · [API](../api/API.md) · [Realtime protocol](../api/REALTIME_PROTOCOL.md) · [Threat model](../security/THREAT_MODEL.md) |
 
 ## 1. Summary
@@ -232,7 +232,9 @@ syncspace/
 ├── apps/
 │   ├── web/                  Next.js 16 app
 │   │   ├── src/app/          routes: (marketing), (auth), (app)/w/[workspace]/..., api/v1/..., api/auth/[...all]
-│   │   ├── src/features/     UI by feature: messaging, documents, members, notifications
+│   │   ├── src/components/   design system components (ui/), client providers
+│   │   ├── src/styles/       design tokens (tokens.css; the only file with colour values)
+│   │   ├── src/features/     UI by feature: auth, account, shell, showcase; later messaging, documents, members, notifications
 │   │   ├── src/lib/          session helper, API client, realtime client, stores
 │   │   ├── server/           custom HTTP server: client IP, request ID, CSP nonce, headers
 │   │   └── e2e/              Playwright tests (support/: test database and server harness)
@@ -452,7 +454,7 @@ The rule is simple: **tenant data is never cached in a shared cache.**
 | Layer | Policy |
 |---|---|
 | REST responses (`/api/v1`, `/api/auth`) | `Cache-Control: private, no-store`. No ETags, no CDN caching. |
-| Authenticated pages (`/w/...`, settings) | Rendered dynamically per request. No `use cache` directive, no ISR, no static generation and no `fetch` caching for anything derived from the session or a tenant. The layout reads the session on the server and redirects when it is absent. A lint rule forbids `use cache` under `app/(app)/`. Responses carry `Cache-Control: private, no-store`. |
+| Authenticated pages (`/w/...`, settings) | Rendered dynamically per request. No `use cache` directive, no ISR, no static generation and no `fetch` caching for anything derived from the session or a tenant. The layout reads the session on the server and redirects when it is absent. A lint rule forbids every `use cache` directive under `app/(app)/` (`eslint.config.mjs`, tested in `lint-boundaries.unit.test.ts`). Responses carry Next.js's dynamic-page header `Cache-Control: private, no-cache, no-store, max-age=0, must-revalidate`, which includes `private, no-store` (asserted by an E2E test). |
 | Public pages (landing, sign-in, sign-up, invitation shell) | Rendered per request like every page, because each response carries its own CSP nonce (the root layout reads the request). They contain no user data; the invitation page reads its credential from the URL fragment in the browser. |
 | Static assets (`/_next/static`) | `public, max-age=31536000, immutable` (content-hashed). |
 | Server memory | No cross-request cache of users, roles, memberships or permissions. Authorization facts are read from PostgreSQL on every decision (primary-key lookups). Per-request memoization within one request is allowed. |
@@ -628,6 +630,10 @@ because it also moves when a pre-release is published).
 |---|---|---|---|---|
 | `pino` | 10.4.0 | MIT | 2026-10-02 | Structured logging |
 | `@opentelemetry/api` | 1.10.0 | Apache-2.0 | 2026-10-20 | Tracing and metrics API |
+| `radix-ui` | 1.8.2 | MIT | 2026-12-04 | Accessible interactive primitives for the design system ([ADR 0015](../adr/0015-radix-ui-primitives.md)). `latest` is 1.8.4 (2026-12-07), refused by the release-age policy (F-7) |
+| `@fontsource-variable/inter` | 5.3.1 | OFL-1.1 | 2026-12-06 | Interface typeface, self-hosted |
+| `@fontsource-variable/newsreader` | 5.3.1 | OFL-1.1 | 2026-12-06 | Document typeface, self-hosted |
+| `@fontsource-variable/jetbrains-mono` | 5.3.1 | OFL-1.1 | 2026-12-06 | Code typeface, self-hosted |
 | `rate-limiter-flexible` | 11.7.1 | ISC | 2026-12-05 | **Not used** (M1b): `@syncspace/bus` implements the sliding window itself (one Lua script, about 200 lines, Redis and Valkey compatible, memory fallback with the same algorithm), which keeps the fallback semantics and the hashed keys under test without another dependency |
 
 Development tooling added in M1a (each checked with `npm view` on 2026-12-07):
@@ -645,12 +651,14 @@ Development tooling added in M1a (each checked with `npm view` on 2026-12-07):
 | `@types/pg` | 8.23.1 | MIT | 2026-08-17 | Types for `pg` |
 | `@types/react` | 19.3.3 | MIT | 2026-11-25 | React types |
 | `@types/react-dom` | 19.3.0 | MIT | 2026-09-09 | React DOM types |
+| `@axe-core/playwright` | 4.14.1 | MPL-2.0 | 2026-11-24 | Accessibility checks in the E2E suite (M1b; brings `axe-core` 4.14.1, MPL-2.0). Development only, never shipped |
 
 Installed in M1a from §15.1 and the table above: `next`, `react`,
 `react-dom`, `typescript`, `tailwindcss`, `zod`, `drizzle-orm`,
 `drizzle-kit`, `pg`, `ioredis`, `pg-boss`, `uuid`, `vitest`,
 `@playwright/test`, `pino`. Installed in M1b: `better-auth` (and `zod` as a
-direct dependency of `apps/web`, same version). Not yet installed: `ws`,
+direct dependency of `apps/web`, same version), `radix-ui`, the three
+`@fontsource-variable` fonts and `@axe-core/playwright`. Not yet installed: `ws`,
 Tiptap, Yjs, Hocuspocus, `@opentelemetry/api`.
 
 Container images used by Compose, CI and the Dockerfile: `postgres:18.1`,

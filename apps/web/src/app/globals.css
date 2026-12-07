@@ -1,1 +1,123 @@
 @import "tailwindcss";
+@import "../styles/tokens.css";
+
+/*
+ * Tailwind theme: every utility reads a design token (DESIGN_SYSTEM.md §2).
+ * Tailwind's default palette is removed, so its colour utilities do not
+ * exist; only the SyncSpace colours below generate utilities.
+ */
+@theme inline {
+  --color-*: initial;
+  --color-canvas: var(--ss-canvas);
+  --color-surface: var(--ss-surface);
+  --color-sunken: var(--ss-sunken);
+  --color-hover: var(--ss-hover);
+  --color-border: var(--ss-border);
+  --color-border-strong: var(--ss-border-strong);
+  --color-ink: var(--ss-ink);
+  --color-ink-muted: var(--ss-ink-muted);
+  --color-ink-subtle: var(--ss-ink-subtle);
+  --color-ink-inverse: var(--ss-ink-inverse);
+  --color-live: var(--ss-live);
+  --color-live-soft: var(--ss-live-soft);
+  --color-danger: var(--ss-danger);
+  --color-danger-soft: var(--ss-danger-soft);
+  --color-on-danger: var(--ss-on-danger);
+  --color-warning: var(--ss-warning);
+  --color-warning-soft: var(--ss-warning-soft);
+  --color-focus: var(--ss-focus);
+  --color-scrim: var(--ss-scrim);
+
+  --shadow-*: initial;
+  --shadow-overlay: var(--ss-overlay-shadow);
+}
+
+@theme {
+  /* Typography: variable fonts, self-hosted from @fontsource-variable. */
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Newsreader Variable", ui-serif, Georgia, serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+
+  /* Compact type scale (size / line height), base 14 px. */
+  --text-*: initial;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.25rem;
+  --text-md: 1rem;
+  --text-md--line-height: 1.5rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.75rem;
+  --text-xl: 1.375rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 2.25rem;
+
+  /* 4 px grid: p-1 = 4 px, p-2 = 8 px, … (Tailwind's default --spacing). */
+  --spacing: 0.25rem;
+
+  /* Small radii. */
+  --radius-*: initial;
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-full: 9999px;
+
+  /* Motion: short, never above 200 ms. */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --default-transition-duration: 120ms;
+  --default-transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+  --animate-spin: spin 0.8s linear infinite;
+  --animate-pulse: pulse 1.6s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  --animate-overlay-in: overlay-in 160ms cubic-bezier(0.2, 0, 0, 1);
+  --animate-content-in: content-in 160ms cubic-bezier(0.2, 0, 0, 1);
+
+  @keyframes overlay-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes content-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px) scale(0.98);
+    }
+  }
+}
+
+@layer base {
+  html {
+    background-color: var(--ss-canvas);
+    color: var(--ss-ink);
+    font-family: var(--font-sans);
+    font-size: 100%;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
+    font-feature-settings: "cv11", "ss01";
+  }
+  /* One focus indicator for everything: 2 px ink ring with a gap. */
+  :focus-visible {
+    outline: 2px solid var(--ss-focus);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background-color: var(--ss-live-soft);
+  }
+}
+
+/* Reduced motion: no animation or transition anywhere. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,106 @@
+/*
+ * SyncSpace design tokens (docs/design/DESIGN_SYSTEM.md).
+ *
+ * The only file in apps/web that contains colour values. Components use the
+ * Tailwind utilities generated from these variables (globals.css, @theme),
+ * never literal colours; apps/web/test/design-tokens.unit.test.ts enforces
+ * both rules and checks every text and boundary pair for WCAG 2.2 AA contrast.
+ *
+ * Colour means liveness: `--ss-live` is the single vivid colour and marks
+ * live state only (online presence, a live indicator). Danger and warning are
+ * used only for those meanings. Everything else is warm neutrals and ink.
+ *
+ * Theme selection: the system preference by default; `data-theme` on <html>
+ * (set before first paint by the inline theme script) overrides it.
+ */
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Neutrals: surfaces from back to front. */
+  --ss-canvas: #faf9f6;
+  --ss-surface: #ffffff;
+  --ss-sunken: #f3f1ec;
+  --ss-hover: #eeebe4;
+
+  /* Borders: decorative separation, and boundaries of interactive controls (≥ 3:1). */
+  --ss-border: #e4e0d8;
+  --ss-border-strong: #8c8579;
+
+  /* Ink: text and icons (each ≥ 4.5:1 on every surface). */
+  --ss-ink: #1c1a17;
+  --ss-ink-muted: #57524a;
+  --ss-ink-subtle: #6b655b;
+  /* Text on an ink-filled control (primary button). */
+  --ss-ink-inverse: #faf9f6;
+
+  /* Signal: live state only. */
+  --ss-live: #087a50;
+  --ss-live-soft: #e2f3ea;
+
+  /* Meaning-bound colours. */
+  --ss-danger: #b42318;
+  --ss-danger-soft: #fdecea;
+  --ss-on-danger: #ffffff;
+  --ss-warning: #8a5300;
+  --ss-warning-soft: #fbf0dc;
+
+  /* Focus ring: ink, so it is visible on every surface without a new hue. */
+  --ss-focus: #1c1a17;
+
+  /* Dialog backdrop and the one overlay shadow (menus, dialogs, toasts). */
+  --ss-scrim: rgb(28 26 23 / 0.4);
+  --ss-overlay-shadow: 0 8px 24px -8px rgb(28 26 23 / 0.18);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ss-canvas: #141311;
+  --ss-surface: #1c1a17;
+  --ss-sunken: #100f0d;
+  --ss-hover: #2a2723;
+  --ss-border: #322f2a;
+  --ss-border-strong: #7f786d;
+  --ss-ink: #f3f0e9;
+  --ss-ink-muted: #b5afa4;
+  --ss-ink-subtle: #a19b90;
+  --ss-ink-inverse: #141311;
+  --ss-live: #34d399;
+  --ss-live-soft: #10291f;
+  --ss-danger: #f97066;
+  --ss-danger-soft: #2e1512;
+  --ss-on-danger: #141311;
+  --ss-warning: #f2b544;
+  --ss-warning-soft: #2b2110;
+  --ss-focus: #f3f0e9;
+  --ss-scrim: rgb(0 0 0 / 0.6);
+  --ss-overlay-shadow: 0 8px 24px -8px rgb(0 0 0 / 0.6);
+}
+
+/* System preference, when no explicit theme is stored. Same values as above. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --ss-canvas: #141311;
+    --ss-surface: #1c1a17;
+    --ss-sunken: #100f0d;
+    --ss-hover: #2a2723;
+    --ss-border: #322f2a;
+    --ss-border-strong: #7f786d;
+    --ss-ink: #f3f0e9;
+    --ss-ink-muted: #b5afa4;
+    --ss-ink-subtle: #a19b90;
+    --ss-ink-inverse: #141311;
+    --ss-live: #34d399;
+    --ss-live-soft: #10291f;
+    --ss-danger: #f97066;
+    --ss-danger-soft: #2e1512;
+    --ss-on-danger: #141311;
+    --ss-warning: #f2b544;
+    --ss-warning-soft: #2b2110;
+    --ss-focus: #f3f0e9;
+    --ss-scrim: rgb(0 0 0 / 0.6);
+    --ss-overlay-shadow: 0 8px 24px -8px rgb(0 0 0 / 0.6);
+  }
+}

@@ -20,12 +20,14 @@ adding a new ADR that supersedes the old one and states the evidence.
 | [0012](0012-background-jobs-pg-boss.md) | Background jobs with pg-boss | Accepted | 2026-12-07 |
 | [0013](0013-uuidv7-and-tenant-keys.md) | UUIDv7 primary keys and `workspace_id` on tenant-owned tables | Accepted | 2026-12-07 |
 | [0014](0014-testing-ci-local-infra.md) | Testing, CI and local infrastructure | Accepted | 2026-12-07 |
+| [0015](0015-radix-ui-primitives.md) | Radix UI primitives for interactive components | Accepted | 2026-12-07 |
 
 All fourteen default decisions were confirmed against current package
 versions on 2026-12-07 (see
 [ARCHITECTURE.md §15](../architecture/ARCHITECTURE.md#15-dependency-versions)).
 **None was overturned.** Refinements made within a decision are recorded in
-the "Refinements" section of the relevant ADR.
+the "Refinements" section of the relevant ADR. ADR 0015 (M1b) adds a
+decision ADR 0002 left open; it supersedes nothing.
 
 ## Template for new ADRs
 
