@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Planned; Phase 0 complete, M1 in progress (M1a) |
+| Status | Planned; Phase 0 complete, M1 implemented (M1a and M1b) |
 | Version | 1.1 (2026-12-07) — M5 split into M5 and MR; M1 extended |
 | Related | [PRD](product/PRD.md) · [Architecture](architecture/ARCHITECTURE.md) · [Project status](PROJECT_STATUS.md) |
 

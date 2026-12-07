@@ -1,11 +1,12 @@
 # SyncSpace — Project Status
 
-_Last updated: 2026-12-07 (M1a complete; M1b is next)_
+_Last updated: 2026-12-07 (M1b implemented; M1 closes when CI is green on `main`)_
 
 ## Current phase
 
-**M1a — Phase 0 corrections, toolchain, scaffold, database, CI: complete.
-Next: M1b.**
+**M1b — identity, HTTP security layer, design system foundation:
+implemented; every M1 criterion has a named passing test locally. M1 closes
+when CI is green on `main` for the final commit. Next: M2.**
 
 M1 is delivered in two parts:
 
@@ -22,13 +23,14 @@ M1 is delivered in two parts:
 |---|---|---|
 | Phase 0 — Planning | 2026-12-07 | PRD, architecture, 14 ADRs, schema, REST API, realtime protocol, threat model, permission matrix and roadmap written and cross-checked |
 | M1a — Toolchain, scaffold, database, CI | 2026-12-07 | pnpm workspace with nine packages and three processes; TypeScript pinned to 6.0.3; baseline migration with owner and DML-only app roles; pg-boss schema installed by the migration step; health endpoints; Compose stack; three non-root container images; CI |
+| M1b — Identity, HTTP layer, design system | 2026-12-07 | Better Auth 1.7.29 behind a front door at `/api/auth`; `GET`/`PATCH /api/v1/me`; custom Node server owning client IP, request ID, nonce CSP and security headers; Origin check; Redis rate limiter with memory fallback; scrubbed logs; design tokens, light and dark themes, 19 core components, sign-up, sign-in, account settings and app shell screens |
 
 ## Milestone tracker
 
 | Milestone | State | Notes |
 |---|---|---|
 | M1a Toolchain, scaffold, database, CI | Done | See "M1a results" below |
-| M1b Identity, HTTP layer, design system | Not started | Next after M1a |
+| M1b Identity, HTTP layer, design system | Done locally | See "M1b results"; closes with green CI on `main` |
 | M2 Tenancy and authorization | Not started | |
 | M3 Messaging and realtime delivery | Not started | |
 | M4 Collaborative documents | Not started | |
@@ -90,10 +92,47 @@ Known limits of M1a:
 | 4 | Next.js stays on 16.5.0: 16.5.1 is the only newer 16.5.x patch and is still inside pnpm's one-day release-age window. Its six commits (compare `v16.5.0...v16.5.1`) are documentation backports and packaging fixes; none is a security fix, and the GitHub advisory database lists no advisory affecting `next@16.5.0` | ARCHITECTURE §15 F-7 |
 | 5 | Unused `ioredis` dev dependency removed from `packages/testing` | `packages/testing/package.json` |
 
+## M1b results (2026-12-07)
+
+| Topic | Result |
+|---|---|
+| Better Auth | 1.7.29, pinned (1.7.30 refused by the release-age policy). Mounted at `/api/auth` behind a front door that allows eight endpoints, validates bodies with the contracts, applies the Origin check and rate limits, and maps every error to the SyncSpace envelope. Database sessions, 7-day sliding expiry, UUIDv7 ids, plural snake_case tables from the SyncSpace Drizzle migration. API §3 and SCHEMA §4.1–§4.4 conformed; ADR 0004 implementation notes |
+| R-2 | **Re-accepted with evidence**: 1.7.29 has no hashed session storage, but the cookie is HMAC-signed with `AUTH_SECRET`, so a database leak alone does not yield a usable session (E2E-tested). THREAT_MODEL §5.6 and §7 |
+| Concurrent sign-up | 20 parallel sign-ups with case-differing emails create one user and 19 identical `409 CONFLICT` (E2E) |
+| HTTP layer | Custom server `apps/web/server/main.ts`: client IP from `X-Forwarded-For` only with `TRUST_PROXY`, request ID, per-request CSP nonce, security headers, HSTS in production only, access log. Route wrappers: envelope, Origin check, 64 KiB bodies, `no-store`. ARCHITECTURE §4.1, §12 |
+| Logging | Passwords, cookies, session tokens, the auth secret and emails never appear in logs, including thrown driver errors and library `console` output (E2E log capture against a healthy and a broken server) |
+| Design system | Tokens defined once in `tokens.css`, Tailwind default palette removed, contrast tested for every pair in both themes; Radix UI (ADR 0015); self-hosted OFL fonts; showcase at `/showcase` outside production; six screenshots. DESIGN_SYSTEM.md |
+| Screens | Landing, sign-up, sign-in, app shell with "You are not in a workspace yet", account settings (profile, password, sessions). Loading, error and success states; 360 px |
+
+Deviations from the Phase 0 documents, all recorded where they apply:
+
+| Deviation | Reason | Recorded in |
+|---|---|---|
+| A custom Node server runs in front of Next.js | Next.js cannot tell a client-sent `X-Forwarded-For` from a proxy's, and the nonce and headers belong at the edge | ARCHITECTURE §4.1, §12 |
+| Own sliding-window rate limiter in `@syncspace/bus` instead of `rate-limiter-flexible` | Same algorithm in Redis and in the fallback, hashed keys, no dependency | API §6, ARCHITECTURE §15.2 |
+| `/api/auth` errors use the SyncSpace envelope and only eight endpoints exist | One error format for clients; no unreviewed Better Auth endpoint is reachable | API §3, ADR 0004 |
+| `session.revoked` publication and audit entries are not wired | The gateway (M3) and `audit_log` (M2) do not exist yet | API §3, ADR 0004 |
+| Self-service permissions (`account.*`, `session.*`) added to `@syncspace/authz` in M1b | Every authorization decision goes through the policy module from the first endpoint | PERMISSIONS §4.4 |
+| Public pages are rendered per request | Each response carries its own CSP nonce | ARCHITECTURE §10 |
+| Pages carry Next.js's `private, no-cache, no-store, max-age=0, must-revalidate` | Next.js's own header for dynamic pages; it contains `private, no-store` | ARCHITECTURE §10 |
+| Sign-ups are limited to four concurrent per process | Better Auth hashes inside a transaction; a burst would starve the connection pool | ADR 0004, `auth-routes.ts` |
+| Dropdown menus are non-modal | Radix's modal menu triggers axe `aria-hidden-focus` | ADR 0015 |
+| `radix-ui` 1.8.2, not 1.8.4 | Release-age policy | ADR 0015, ARCHITECTURE §15.2 |
+
+Known limits of M1b:
+
+- Server-rendered pages cannot set cookies, so a sliding-expiry renewal
+  happens on the next API call from the page, not on the page load.
+- The design screenshots are refreshed by hand (`pnpm --filter
+  @syncspace/web screenshots`); CI does not compare them.
+- `web` now installs the shared shutdown handlers in its custom server; the
+  container's behaviour on SIGTERM has not been re-measured since M1a.
+
 ## Decisions
 
 All fourteen default architecture decisions were confirmed and recorded as
-[ADR 0001–0014](adr/README.md). **None was overturned.**
+[ADR 0001–0014](adr/README.md). **None was overturned.** ADR 0015 (M1b)
+adds Radix UI primitives, a choice ADR 0002 left open.
 
 Refinements made inside those decisions during Phase 0:
 
@@ -134,8 +173,6 @@ Each has an owner (the developer) and a milestone; none blocks starting M1.
 
 | Item | Why open | Milestone | Fallback |
 |---|---|---|---|
-| Better Auth route paths and core schema match API §3 and SCHEMA §4.1–4.4 | Written from the library's documented conventions, not from a running instance | M1 | Conform the docs to the pinned version |
-| Better Auth can store session credentials hashed | Would close residual risk R-2 | M1 | Keep R-2 as accepted |
 | pg-boss keeps working for days under the DML-only role (supervision, schedules, archival) | Verified in M1a only for start, enqueue and process | M3 | Grant the app role the `pgboss` schema only |
 | The `audit_log` migration revokes `UPDATE` and `DELETE` from `syncspace_app` | Default privileges from the baseline grant both on every new table | M2 | None: required |
 | `typescript-eslint` supports TypeScript 7 | Blocks the move from 6.0.3 | Check at each dependency update | Stay on 6.0.x |
@@ -150,8 +187,6 @@ None.
 
 Known documentation limitations:
 
-- Endpoint shapes for `/api/auth/*` are Better Auth's and are summarized,
-  not specified field by field (see the verification item above).
 - Deferred tables in SCHEMA §6 and milestones M6–M10 are sketches by design.
 
 ## Deferred features (post-MVP)
@@ -182,20 +217,22 @@ None blocks M1 – M5.
 
 ## Next task
 
-**M1b — identity, HTTP layer and design system foundation.**
+**M2 — tenancy and authorization** (after CI is green on `main` for M1b).
 
-1. Integrate Better Auth (email and password, sessions) in `apps/web` with
-   its tables generated as a Drizzle migration; verify the two Better Auth
-   items in "Items to verify" and conform API §3 and SCHEMA §4.1–4.4 to the
-   pinned version.
-2. Build the cross-cutting HTTP layer: error envelope from
-   `@syncspace/contracts`, request ID, Origin check, CSP, rate limiting.
-3. Profile endpoints with contracts, policy checks and tests.
-4. Design system foundation (tokens, base components) and the auth screens.
-5. Extend the Playwright suite to sign-up and sign-in.
+1. Migrations for `organizations`, `organization_members`, `workspaces`,
+   `workspace_members`, `invitations`, `invitation_channels` and
+   `audit_log`; the `audit_log` migration revokes `UPDATE` and `DELETE`
+   from `syncspace_app` (ROADMAP M2 criterion 9).
+2. The organization and workspace matrices in `@syncspace/authz` with the
+   exhaustive table-driven test.
+3. API §4.1–§4.4 endpoints (`GET /me` then returns real organizations and
+   workspaces), the cross-tenant negative test generator, and the audit hooks
+   deferred from M1b.
+4. Onboarding, workspace switcher, members and invitation screens on the
+   design system.
 
-Read first: `CLAUDE.md`, ROADMAP M1, API §1–§3, SCHEMA §4.1–4.4,
-THREAT_MODEL (sessions, CSRF), ADR 0003 and 0004.
+Read first: `CLAUDE.md`, ROADMAP M2, PERMISSIONS, SCHEMA §4.5–§4.10,
+API §4.1–§4.4, ADR 0005 and 0013, DESIGN_SYSTEM.md.
 
 Before starting: `docker compose -f infra/docker/compose.yaml up -d --wait`
 and `pnpm db:migrate`.
