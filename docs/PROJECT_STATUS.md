@@ -80,6 +80,16 @@ Known limits of M1a:
   MR.
 - `pnpm audit` reports one moderate, development-only advisory (F-8).
 
+## Follow-ups from the M1a review (2026-12-07, start of M1b)
+
+| # | Follow-up | Where |
+|---|---|---|
+| 1 | DM restore now re-creates the missing membership row of **every** keyed participant who is a current workspace member, not only the requester; restored rows start at the current head | SCHEMA §4.12, PERMISSIONS §4.2, API §4.5, ROADMAP M3 criterion 16 |
+| 2 | The baseline migration's default privileges grant `syncspace_app` `UPDATE` and `DELETE` on **every** future table. The M2 migration that creates `audit_log` must revoke both from `syncspace_app`, and an integration test must prove `UPDATE` and `DELETE` fail while `INSERT` and `SELECT` work | ROADMAP M2 criterion 9, this file |
+| 3 | The documentation consistency check is now `scripts/check-docs.mjs` (`pnpm check:docs`), run in CI. It also checks that `@syncspace/contracts` carries the same error codes as API §1.3, and no longer mistakes HTTP verbs for error codes | `scripts/check-docs.mjs`, CI |
+| 4 | Next.js stays on 16.5.0: 16.5.1 is the only newer 16.5.x patch and is still inside pnpm's one-day release-age window. Its six commits (compare `v16.5.0...v16.5.1`) are documentation backports and packaging fixes; none is a security fix, and the GitHub advisory database lists no advisory affecting `next@16.5.0` | ARCHITECTURE §15 F-7 |
+| 5 | Unused `ioredis` dev dependency removed from `packages/testing` | `packages/testing/package.json` |
+
 ## Decisions
 
 All fourteen default architecture decisions were confirmed and recorded as
@@ -127,6 +137,7 @@ Each has an owner (the developer) and a milestone; none blocks starting M1.
 | Better Auth route paths and core schema match API §3 and SCHEMA §4.1–4.4 | Written from the library's documented conventions, not from a running instance | M1 | Conform the docs to the pinned version |
 | Better Auth can store session credentials hashed | Would close residual risk R-2 | M1 | Keep R-2 as accepted |
 | pg-boss keeps working for days under the DML-only role (supervision, schedules, archival) | Verified in M1a only for start, enqueue and process | M3 | Grant the app role the `pgboss` schema only |
+| The `audit_log` migration revokes `UPDATE` and `DELETE` from `syncspace_app` | Default privileges from the baseline grant both on every new table | M2 | None: required |
 | `typescript-eslint` supports TypeScript 7 | Blocks the move from 6.0.3 | Check at each dependency update | Stay on 6.0.x |
 | Hocuspocus 4 attaches to a shared HTTP server; provider fetches a fresh ticket per reconnect | Library integration details | M4, first task | Second port in the same process |
 | `@hocuspocus/extension-redis` works across two instances alongside `ioredis` 6 | Extension pins `ioredis` 5.6 | MR | Route `/collab` by document ID |

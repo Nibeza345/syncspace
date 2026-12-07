@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5); deferred tables sketched in §6 |
-| Version | 1.1 (2026-12-07) — composite tenant keys completed; DM restore and last-member rules |
+| Version | 1.2 (2026-12-07) — DM restore covers every keyed participant |
 | Engine | PostgreSQL 18 (one database, schema `public`; pg-boss owns schema `pgboss`) |
 | Related | [ADR 0006](../adr/0006-drizzle-orm.md) · [ADR 0009](../adr/0009-message-ordering.md) · [ADR 0013](../adr/0013-uuidv7-and-tenant-keys.md) · [API](../api/API.md) |
 
@@ -425,15 +425,16 @@ read state, sequencing and realtime topics have one implementation.
 missing: removal from the workspace cascades it away, and the person may later
 rejoin. The conversation and its `dm_key` remain. When `dm.create` resolves to
 an existing `dm_key`, the service — in the same transaction — inserts the
-**requester's** `conversation_members` row if it is missing, provided the
-requester (a) is a current workspace member and (b) is one of the participants
-the key was computed from (which holds by construction, because the key is
-computed from the requester plus the requested users). The restored row gets
-`last_read_sequence = conversations.last_message_sequence` (the current head),
-so nothing sent before or during the absence counts as unread, and
-`last_read_at = now()`. Rows of *other* participants are never restored on
-their behalf; each returns by creating the DM themselves. History from before
-the absence is visible again, as it would be to any member.
+missing `conversation_members` row of **every participant the key was computed
+from who is a current workspace member**: the requester and the other keyed
+participants alike. Participants who are not current workspace members are
+skipped and can be restored by a later `dm.create` once they have rejoined.
+Each restored row gets `last_read_sequence = conversations.last_message_sequence`
+(the current head), so nothing sent before or during the absence counts as
+unread, `last_read_at = now()` and `added_by` = the requester. Rows that exist
+are left untouched. History from before the absence is visible again, as it
+would be to any member. The inserts use `ON CONFLICT DO NOTHING`, so two
+concurrent `dm.create` calls for the same key restore each row once.
 
 **Last member of a private channel.** A private channel (`kind = 'channel'`,
 `visibility = 'private'`) must never become unreachable with zero members:

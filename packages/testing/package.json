@@ -24,7 +24,6 @@
     "@syncspace/bus": "workspace:*",
     "@syncspace/contracts": "workspace:*",
     "@syncspace/observability": "workspace:*",
-    "@types/pg": "8.23.1",
-    "ioredis": "6.1.1"
+    "@types/pg": "8.23.1"
   }
 }

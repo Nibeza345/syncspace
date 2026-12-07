@@ -158,7 +158,7 @@ events for membership changes (M3); document transfer on removal (M4).
 6. Expired, revoked, exhausted and random invitation credentials all return the identical `410 INVITATION_INVALID` body.
 7. Two concurrent requests that would each remove one of two owners leave exactly one owner; one request gets `409 LAST_OWNER`.
 8. The invitation credential is absent from the database (only its hash is stored) and from logs.
-9. Role change, removal, invitation create/accept/revoke and workspace claim each produce an `audit_log` row; `syncspace_app` cannot `UPDATE` or `DELETE` audit rows.
+9. Role change, removal, invitation create/accept/revoke and workspace claim each produce an `audit_log` row; `syncspace_app` cannot `UPDATE` or `DELETE` audit rows. The baseline migration's default privileges grant `syncspace_app` `SELECT, INSERT, UPDATE, DELETE` on every future table in `public`, so the migration that creates `audit_log` must explicitly `REVOKE UPDATE, DELETE ON audit_log FROM syncspace_app` (and `TRUNCATE`, which is not granted but is revoked for clarity); an integration test connects as `syncspace_app` and asserts that `UPDATE` and `DELETE` on `audit_log` fail with SQLSTATE `42501` while `INSERT` and `SELECT` succeed.
 10. An organization owner who has not joined a workspace gets `404` for its resources until they claim it.
 
 ---
@@ -216,7 +216,7 @@ attachments, search; the `/collab` endpoint (M4).
 13. Authors can edit and delete their own messages; an admin can delete another member's message in a channel but not edit it; nobody can delete another person's message in a DM.
 14. The XSS corpus renders inert in the message list.
 15. A gateway instance holds 2,000 idle authenticated connections under 1.5 GB RSS.
-16. A user who was removed from the workspace and later rejoins can reopen an earlier DM by creating it again: the existing conversation is returned, their membership row is restored and nothing earlier counts as unread.
+16. A user who was removed from the workspace and later rejoins gets an earlier DM back when any participant creates it again: the existing conversation is returned, the membership row of every participant who is a current workspace member is restored, and nothing earlier counts as unread for a restored participant (tested with the returning user as requester and as the other participant, including a returning guest).
 17. The last member of a private channel gets `409 LAST_MEMBER` on leave; removing that member from the workspace soft-deletes the channel and writes an audit entry.
 18. The 60 s revalidation sweep issues a bounded number of queries per connection regardless of subscription count; its measured cost for a connection with 500 subscriptions is recorded.
 

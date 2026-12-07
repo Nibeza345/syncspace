@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR) |
-| Version | 1.1 (2026-12-07) — `LAST_MEMBER`, DM restore, health paths |
+| Version | 1.2 (2026-12-07) — DM restore covers every keyed participant |
 | Related | [ADR 0003](../adr/0003-rest-api-and-zod-contracts.md) · [Permissions](../security/PERMISSIONS.md) · [Schema](../database/SCHEMA.md) · [Realtime protocol](REALTIME_PROTOCOL.md) |
 
 ## 1. Conventions
@@ -234,7 +234,7 @@ in the fragment and in `sessionStorage` until acceptance.
 | GET | `/workspaces/{workspaceId}/conversations` | Session | `workspace.read` | unpaged (limit 500 memberships per user per workspace) | `200 { "data": [ConversationSummary] }` — every conversation the caller is a member of, with unread and mention counts. This is also the "heads" list used after reconnect | `NOT_FOUND` | `conversation_members`, `conversations`, `messages`, `notifications` | `read` |
 | GET | `/workspaces/{workspaceId}/channels` | Session | `channel.browse` | cursor; `query?` name prefix | `200` list of `{ "conversation": Conversation, "isMember": true, "memberCount": 14 }` for public channels | `NOT_FOUND`, `FORBIDDEN` | `conversations`, `conversation_members` | `read` |
 | POST | `/workspaces/{workspaceId}/channels` | Session | `channel.create` | `{ "name": "launch", "visibility": "private", "topic"?: "…", "memberIds"?: ["uuid"] }` | `201 { "data": Conversation }` — creator is added as a member | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN`, `LIMIT_REACHED` | `conversations`, `conversation_members`, `workspace_members`, `audit_log` | `write` |
-| POST | `/workspaces/{workspaceId}/dms` | Session | `dm.create` | `{ "userIds": ["uuid"] }` — 1 ID creates a `dm`, 2–8 a `group_dm` | `201 { "data": Conversation }`, or `200` with the existing conversation for the same participant set. In the `200` case the caller's membership row is restored if it is missing, with `lastReadSequence` set to the current head (SCHEMA §4.12) | `NOT_FOUND` (a listed user is not a current workspace member), `FORBIDDEN` | `conversations`, `conversation_members`, `workspace_members` | `write` |
+| POST | `/workspaces/{workspaceId}/dms` | Session | `dm.create` | `{ "userIds": ["uuid"] }` — 1 ID creates a `dm`, 2–8 a `group_dm` | `201 { "data": Conversation }`, or `200` with the existing conversation for the same participant set. In the `200` case the missing membership row of every participant who is a current workspace member, the caller included, is restored with `lastReadSequence` set to the current head (SCHEMA §4.12) | `NOT_FOUND` (a listed user is not a current workspace member), `FORBIDDEN` | `conversations`, `conversation_members`, `workspace_members` | `write` |
 | GET | `/conversations/{conversationId}` | Session | `conversation.read` | — | `200 { "data": { "conversation": Conversation, "isMember": true, "lastReadSequence": 400 } }` | `NOT_FOUND` | `conversations`, `conversation_members`, `workspace_members` | `read` |
 | PATCH | `/conversations/{conversationId}` | Session | `channel.update` | `{ "name"?, "topic"?, "visibility"? }` — `visibility` may change from public to private only | `200 { "data": Conversation }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN`, `DEFAULT_CHANNEL` | `conversations`, `audit_log` | `write` |
 | POST | `/conversations/{conversationId}/archive` | Session | `channel.archive` | — | `200 { "data": Conversation }` | `NOT_FOUND`, `FORBIDDEN`, `DEFAULT_CHANNEL` | `conversations`, `audit_log` | `write` |

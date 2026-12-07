@@ -21,6 +21,7 @@
     "db:generate": "pnpm --filter @syncspace/db generate",
     "dev": "node scripts/dev.mjs",
     "secret-scan": "node scripts/secret-scan.mjs",
+    "check:docs": "node scripts/check-docs.mjs",
     "clean": "node scripts/clean.mjs"
   },
   "devDependencies": {
