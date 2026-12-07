@@ -1,0 +1,139 @@
+import { existsSync } from "node:fs";
+import { dirname, join, parse } from "node:path";
+import { z } from "zod";
+
+export interface ConfigIssue {
+  variable: string;
+  message: string;
+}
+
+/** Thrown when the environment does not satisfy a schema. Never contains values. */
+export class ConfigError extends Error {
+  readonly issues: readonly ConfigIssue[];
+
+  constructor(issues: readonly ConfigIssue[]) {
+    super(
+      "Invalid configuration:\n" +
+        issues.map((issue) => `  - ${issue.variable}: ${issue.message}`).join("\n"),
+    );
+    this.name = "ConfigError";
+    this.issues = issues;
+  }
+}
+
+type Env = Record<string, string | undefined>;
+
+/**
+ * Parses an environment against a schema. Error messages name the variable
+ * and the rule that failed, never the offending value, so that a mistyped
+ * secret is not echoed into logs.
+ */
+export function parseEnv<S extends z.ZodType>(schema: S, env: Env = process.env): z.output<S> {
+  const result = schema.safeParse(env);
+  if (result.success) {
+    return result.data;
+  }
+  const issues = result.error.issues.map((issue) => ({
+    variable: issue.path.length > 0 ? issue.path.map(String).join(".") : "(environment)",
+    message:
+      issue.code === "invalid_type" && issue.input === undefined ? "is required" : issue.message,
+  }));
+  throw new ConfigError(issues);
+}
+
+/** Parses the environment or prints a clear message and exits with code 1. */
+export function loadEnvOrExit<S extends z.ZodType>(
+  schema: S,
+  options: { env?: Env; service: string },
+): z.output<S> {
+  try {
+    return parseEnv(schema, options.env ?? process.env);
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      process.stderr.write(`[${options.service}] ${error.message}\n`);
+      process.stderr.write(`[${options.service}] Refusing to start. See .env.example.\n`);
+      process.exit(1);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Loads the nearest `.env` file found by walking up from `startDir`.
+ * Development and test convenience only: variables already set in the real
+ * environment always win, and a missing file is not an error.
+ */
+export function loadDotEnvIfPresent(startDir: string = process.cwd()): string | undefined {
+  let dir = startDir;
+  const root = parse(dir).root;
+  for (;;) {
+    const candidate = join(dir, ".env");
+    if (existsSync(candidate)) {
+      process.loadEnvFile(candidate);
+      return candidate;
+    }
+    if (dir === root) {
+      return undefined;
+    }
+    dir = dirname(dir);
+  }
+}
+
+const connectionUrl = (protocols: readonly string[]) =>
+  z
+    .string({ error: "is required" })
+    .min(1, "must not be empty")
+    .refine(
+      (value) => {
+        try {
+          return protocols.includes(new URL(value).protocol);
+        } catch {
+          return false;
+        }
+      },
+      { message: `must be a URL starting with ${protocols.map((p) => `${p}//`).join(" or ")}` },
+    );
+
+const port = (fallback: number) => z.coerce.number().int().min(1).max(65535).default(fallback);
+
+export const postgresUrlSchema = connectionUrl(["postgres:", "postgresql:"]);
+export const redisUrlSchema = connectionUrl(["redis:", "rediss:"]);
+
+/** Variables common to every process. None of them is a secret. */
+export const baseEnvSchema = z.object({
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+});
+
+/** Connection settings have no defaults: a missing credential must stop the process. */
+const dataStoresSchema = z.object({
+  DATABASE_URL: postgresUrlSchema,
+  REDIS_URL: redisUrlSchema,
+});
+
+const nodeProcessSchema = z.object({
+  BIND_HOST: z.string().min(1).default("127.0.0.1"),
+  SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(10_000),
+});
+
+export const webEnvSchema = baseEnvSchema.extend(dataStoresSchema.shape);
+
+export const realtimeEnvSchema = baseEnvSchema
+  .extend(dataStoresSchema.shape)
+  .extend(nodeProcessSchema.shape)
+  .extend({ REALTIME_PORT: port(4001) });
+
+export const workerEnvSchema = baseEnvSchema
+  .extend(dataStoresSchema.shape)
+  .extend(nodeProcessSchema.shape)
+  .extend({ WORKER_PORT: port(4002) });
+
+/** The migration step runs as the owner role and needs the name of the app role to grant to. */
+export const migrateEnvSchema = baseEnvSchema.extend({
+  DATABASE_OWNER_URL: postgresUrlSchema,
+});
+
+export type WebEnv = z.output<typeof webEnvSchema>;
+export type RealtimeEnv = z.output<typeof realtimeEnvSchema>;
+export type WorkerEnv = z.output<typeof workerEnvSchema>;
+export type MigrateEnv = z.output<typeof migrateEnvSchema>;

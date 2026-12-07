@@ -1,0 +1,20 @@
+{
+  "name": "@syncspace/observability",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Logger, request IDs, health server and process lifecycle",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@syncspace/config": "workspace:*",
+    "pino": "10.4.0"
+  }
+}

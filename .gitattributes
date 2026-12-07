@@ -1,0 +1,7 @@
+# Force LF everywhere so that shell scripts, Dockerfiles and lockfiles are
+# identical on Windows, macOS and Linux.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff2 binary

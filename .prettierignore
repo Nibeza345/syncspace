@@ -1,0 +1,10 @@
+node_modules
+dist
+.next
+coverage
+pnpm-lock.yaml
+# Documentation is hand-formatted (wide tables, wrapped prose).
+*.md
+packages/db/migrations
+test-results
+playwright-report

@@ -1,0 +1,36 @@
+{
+  "name": "syncspace",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=24.11.0 <25"
+  },
+  "scripts": {
+    "build:packages": "tsc -b tsconfig.json",
+    "build": "pnpm build:packages && pnpm --filter @syncspace/web build",
+    "typecheck": "pnpm build:packages && tsc -p tsconfig.tests.json && pnpm --filter @syncspace/web typecheck",
+    "lint": "eslint . --max-warnings 0 && prettier --check .",
+    "format": "prettier --write .",
+    "test": "pnpm build:packages && vitest run",
+    "test:unit": "pnpm build:packages && vitest run --project unit",
+    "test:integration": "pnpm build:packages && vitest run --project integration",
+    "test:e2e": "pnpm --filter @syncspace/web test:e2e",
+    "db:migrate": "pnpm build:packages && pnpm --filter @syncspace/db migrate && pnpm --filter @syncspace/jobs migrate",
+    "db:generate": "pnpm --filter @syncspace/db generate",
+    "dev": "node scripts/dev.mjs",
+    "secret-scan": "node scripts/secret-scan.mjs",
+    "clean": "node scripts/clean.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.4",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  }
+}
