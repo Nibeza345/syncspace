@@ -87,6 +87,22 @@ describe("logger redaction", () => {
     expect(lines.join("")).not.toContain("db.internal.example");
   });
 
+  it("scrubs query parameters and URL credentials from error messages and stacks", () => {
+    const { logger, lines } = capture();
+    const error = new Error(
+      'Failed query: select "id" from "sessions" where "token" = $1\nparams: fake-session-token-123',
+    );
+    logger.error({ err: error }, "lookup failed");
+    logger.error(
+      { err: new Error("connect to postgres://u:fake-pass-456@db.example/x failed") },
+      "x",
+    );
+    const out = lines.join("");
+    expect(out).toContain("Failed query");
+    expect(out).not.toContain("fake-session-token-123");
+    expect(out).not.toContain("fake-pass-456");
+  });
+
   it("writes structured JSON with service, level and ISO time", () => {
     const { logger, last } = capture();
     logger.info("hello");

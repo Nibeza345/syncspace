@@ -10,14 +10,31 @@ export interface LoggerOptions {
   destination?: DestinationStream;
 }
 
+/**
+ * Removes values that drivers embed in error *messages*: Drizzle appends the
+ * bound query parameters ("params: ..."), which can include session tokens or
+ * password hashes, and connection errors can quote a URL with credentials.
+ */
+export function scrubErrorText(text: string): string {
+  return text
+    .replace(/\bparams:[\s\S]*/i, "params: [REDACTED]")
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1[REDACTED]@");
+}
+
 function serializeError(error: unknown): unknown {
   if (!(error instanceof Error)) {
     return redactDeep(error);
   }
-  // Keep type, message and stack; drop arbitrary attached properties, which
-  // is where drivers put connection strings and query parameters.
+  // Keep type, message and stack frames; drop arbitrary attached properties,
+  // which is where drivers put connection strings and query parameters.
   const serialized = stdSerializers.err(error);
-  return { type: serialized.type, message: serialized.message, stack: serialized.stack };
+  const message = scrubErrorText(serialized.message);
+  const frames = (serialized.stack ?? "").split("\n").filter((line) => /^\s+at /.test(line));
+  return {
+    type: serialized.type,
+    message,
+    stack: [`${serialized.type}: ${message}`, ...frames].join("\n"),
+  };
 }
 
 /**
