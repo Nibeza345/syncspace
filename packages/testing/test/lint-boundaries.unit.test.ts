@@ -55,6 +55,28 @@ describe("import boundaries (ARCHITECTURE §5)", { timeout: 60_000 }, () => {
     expect(dynamic.join("\n")).toMatch(/syncspace\/client-imports/);
   });
 
+  it("authenticated pages may not opt into caching (ARCHITECTURE §10)", async () => {
+    const cached = await violations(
+      "apps/web/src/app/(app)/home/cached.tsx",
+      '"use cache";\nexport default function Page() {\n  return null;\n}\n',
+    );
+    expect(cached.join("\n")).toMatch(/no-restricted-syntax.*never cached/);
+
+    const inFunction = await violations(
+      "apps/web/src/app/(app)/settings/data.ts",
+      'export async function load() {\n  "use cache: private";\n  return 1;\n}\n',
+    );
+    expect(inFunction.join("\n")).toMatch(/no-restricted-syntax/);
+
+    // Public pages are not covered by the rule.
+    expect(
+      await violations(
+        "apps/web/src/app/(auth)/public.tsx",
+        '"use cache";\nexport default function Page() {\n  return null;\n}\n',
+      ),
+    ).toEqual([]);
+  });
+
   it("browser code may import @syncspace/contracts", async () => {
     expect(
       await violations(

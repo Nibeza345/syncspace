@@ -225,5 +225,19 @@ export default tseslint.config(
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
     rules: { "syncspace/client-imports": "error" },
   },
+  // Authenticated pages are rendered per request and never cached
+  // (ARCHITECTURE §10): no "use cache" directive of any kind under (app)/.
+  {
+    files: ["apps/web/src/app/\\(app\\)/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "ExpressionStatement[directive=/^use cache/]",
+          message: "Authenticated pages are never cached (ARCHITECTURE §10).",
+        },
+      ],
+    },
+  },
   ...boundaryConfigs,
 );
