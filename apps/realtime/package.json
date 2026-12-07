@@ -1,0 +1,22 @@
+{
+  "name": "@syncspace/realtime",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@syncspace/config": "workspace:*",
+    "@syncspace/observability": "workspace:*",
+    "@syncspace/db": "workspace:*",
+    "@syncspace/bus": "workspace:*"
+  },
+  "devDependencies": {
+    "@syncspace/testing": "workspace:*"
+  }
+}
