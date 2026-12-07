@@ -116,7 +116,52 @@ const nodeProcessSchema = z.object({
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(10_000),
 });
 
-export const webEnvSchema = baseEnvSchema.extend(dataStoresSchema.shape);
+const booleanFlag = z
+  .enum(["true", "false", "1", "0"], { error: 'must be "true" or "false"' })
+  .default("false")
+  .transform((value) => value === "true" || value === "1");
+
+/**
+ * The public origin of the web app, for example `https://app.example.com`.
+ * Origin checks (CSRF) and Better Auth's base URL use it. Scheme, host and
+ * optional port only: no path, query or trailing slash.
+ */
+export const appOriginSchema = z.string({ error: "is required" }).refine(
+  (value) => {
+    try {
+      const url = new URL(value);
+      return (url.protocol === "https:" || url.protocol === "http:") && url.origin === value;
+    } catch {
+      return false;
+    }
+  },
+  { message: "must be an origin such as https://app.example.com (no path or trailing slash)" },
+);
+
+export const webEnvSchema = baseEnvSchema.extend(dataStoresSchema.shape).extend({
+  /**
+   * Deployment environment of the web app. `production` enables HSTS and
+   * hides the development-only design showcase. Separate from NODE_ENV,
+   * which Next.js sets to `production` for every built server.
+   */
+  APP_ENV: z.enum(["development", "test", "production"]).default("production"),
+  APP_ORIGIN: appOriginSchema,
+  /** Signs session cookies. Rotating it signs every user out. */
+  AUTH_SECRET: z
+    .string({ error: "is required" })
+    .min(32, "must be at least 32 characters")
+    .refine((value) => new Set(value).size >= 10, {
+      message: "must not be a repeated or trivially simple value",
+    }),
+  /**
+   * When true, the client IP is taken from `X-Forwarded-For` (the address
+   * the trusted proxy appended) and an incoming `X-Request-Id` is kept.
+   * Enable only behind a proxy that overwrites those headers.
+   */
+  TRUST_PROXY: booleanFlag,
+  PORT: port(3000),
+  HOSTNAME: z.string().min(1).default("127.0.0.1"),
+});
 
 export const realtimeEnvSchema = baseEnvSchema
   .extend(dataStoresSchema.shape)

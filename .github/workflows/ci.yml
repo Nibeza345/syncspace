@@ -23,6 +23,10 @@ env:
   DATABASE_URL: postgres://syncspace_app:ci-only-app@127.0.0.1:5432/syncspace
   DATABASE_OWNER_URL: postgres://syncspace_owner:ci-only-owner@127.0.0.1:5432/syncspace
   REDIS_URL: redis://127.0.0.1:6379
+  # Fake, CI-only web settings; the auth secret only signs throwaway sessions.
+  APP_ENV: test
+  APP_ORIGIN: http://127.0.0.1:3000
+  AUTH_SECRET: ci-only-auth-secret-not-for-production-use-0000
 
 jobs:
   checks:
