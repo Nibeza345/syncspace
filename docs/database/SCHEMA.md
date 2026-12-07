@@ -207,7 +207,7 @@ this table when the referenced row is deleted.
 |---|---|---|---|---|
 | `id` | uuid | NN | `uuidv7()` | PK |
 | `name` | text | NN | | Display name, 1–80 chars (`CHECK`) |
-| `email` | text | NN | | Stored lowercased |
+| `email` | text | NN | | Stored lowercased; 3–254 chars (`CHECK`) |
 | `email_verified` | boolean | NN | `false` | Always `false` in the MVP (PRD A-01) |
 | `image` | text | null | | Unused until M7 |
 | `created_at` | timestamptz | NN | `now()` | |
@@ -215,6 +215,12 @@ this table when the referenced row is deleted.
 
 - Unique: `users_email_key` on `lower(email)` — serves sign-in lookup and
   sign-up uniqueness.
+- Checks: `users_name_length` (`char_length(name) BETWEEN 1 AND 80`),
+  `users_email_length` (`char_length(email) BETWEEN 3 AND 254`) and
+  `users_email_lowercase` (`email = lower(email)`). Better Auth lowercases
+  emails before writing; the check makes the database refuse any path that
+  does not, so the unique index and the stored value always agree.
+- Migration: `0001_identity.sql` (M1b) creates the four identity tables.
 - Soft delete: none. See §5 for account erasure.
 
 ### 4.2 `sessions` (Better Auth)

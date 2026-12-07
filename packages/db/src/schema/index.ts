@@ -1,7 +1,6 @@
 /**
- * Drizzle table definitions.
+ * Drizzle table definitions (docs/database/SCHEMA.md).
  *
- * Intentionally empty in M1a: the baseline migration sets up privileges only.
- * Identity tables arrive in M1b, tenant tables from M2 (docs/database/SCHEMA.md).
+ * M1b: identity tables. Tenant tables arrive from M2.
  */
-export {};
+export * from "./identity.js";
