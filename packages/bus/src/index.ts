@@ -107,3 +107,5 @@ export async function closeRedisClient(client: RedisClient, timeoutMs = 2000): P
   }
   clearTimeout(timer);
 }
+
+export * from "./rate-limit.js";
