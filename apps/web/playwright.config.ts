@@ -5,12 +5,14 @@ import { MAIN_URL } from "./e2e/support/server";
 // creates a migrated test database and starts the custom server on MAIN_URL.
 export default defineConfig({
   testDir: "./e2e",
-  testIgnore: ["**/support/**", "**/screenshots/**"],
+  testIgnore: ["**/support/**"],
   globalSetup: "./e2e/support/global-setup.ts",
   fullyParallel: true,
   forbidOnly: process.env.CI !== undefined,
   retries: 0,
   timeout: 60_000,
+  // Password hashing is deliberately slow; several workers hash at once.
+  expect: { timeout: 10_000 },
   reporter: process.env.CI !== undefined ? [["list"], ["html", { open: "never" }]] : "list",
   use: {
     baseURL: MAIN_URL,

@@ -23,6 +23,12 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     await database.drop();
     throw error;
   }
+  // Warm up: the first request creates the Better Auth instance and the
+  // database and Redis connections, and the first page load reads the build
+  // from disk. Without this, the first tests of a parallel run pay for it.
+  for (const path of ["/api/auth/get-session", "/sign-in", "/showcase"]) {
+    await fetch(`${server.url}${path}`);
+  }
   return async () => {
     await server.stop();
     await database.drop();

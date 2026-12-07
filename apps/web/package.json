@@ -8,7 +8,8 @@
     "build": "next build",
     "start": "node server/main.ts",
     "typecheck": "next typegen && tsc --noEmit",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "screenshots": "playwright test design-screenshots"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.1",
