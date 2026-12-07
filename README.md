@@ -6,10 +6,39 @@ coordination.
 
 ## Status
 
-**Phase 0 — discovery, architecture and planning — complete (2026-12-07).**
-The repository contains documentation only. No application code exists yet.
-The next phase is milestone M1 (see [docs/ROADMAP.md](docs/ROADMAP.md)); the
-live status is tracked in [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
+**M1a — toolchain, scaffold, database baseline and CI — complete
+(2026-12-07).** The repository holds the documentation and a working
+skeleton: nine packages, three processes with health checks, database roles
+and migrations, tests and CI. No product feature exists yet. The next step is
+M1b (see [docs/ROADMAP.md](docs/ROADMAP.md)); the live status is tracked in
+[docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
+
+## Local development
+
+Requirements: Node.js 24 (see `.node-version`), Corepack (ships with Node 24)
+and Docker.
+
+```sh
+corepack enable                       # provides the pinned pnpm
+pnpm install
+cp .env.example .env                  # fake, local-only values
+docker compose -f infra/docker/compose.yaml up -d --wait
+pnpm db:migrate                       # runs as the owner role
+pnpm dev                              # web :3000, realtime :4001, worker :4002
+```
+
+| Command | What it does |
+|---|---|
+| `pnpm typecheck` | TypeScript strict over packages, apps and tests |
+| `pnpm lint` | ESLint (with import boundaries) and Prettier check |
+| `pnpm test` | Unit and integration tests; needs the Compose stack and `pnpm db:migrate` |
+| `pnpm test:e2e` | Playwright smoke test; needs `pnpm build` and a browser (`pnpm --filter @syncspace/web exec playwright install chromium`) |
+| `pnpm build` | Builds the packages, `realtime`, `worker` and the Next.js app |
+| `pnpm secret-scan` | Scans files for credential-shaped strings |
+| `docker build -f infra/docker/Dockerfile --target web .` | Builds one image; targets are `web`, `realtime`, `worker` |
+
+On Windows, `cp` works in PowerShell and Git Bash; everything else is plain
+pnpm and Docker.
 
 ## What the MVP includes
 

@@ -1,10 +1,11 @@
 # SyncSpace — Project Status
 
-_Last updated: 2026-12-07 (M1a in progress: Phase 0 corrections applied)_
+_Last updated: 2026-12-07 (M1a complete; M1b is next)_
 
 ## Current phase
 
-**M1a — Phase 0 corrections, toolchain, scaffold, database, CI: in progress.**
+**M1a — Phase 0 corrections, toolchain, scaffold, database, CI: complete.
+Next: M1b.**
 
 M1 is delivered in two parts:
 
@@ -20,12 +21,13 @@ M1 is delivered in two parts:
 | Phase | Completed | Outcome |
 |---|---|---|
 | Phase 0 — Planning | 2026-12-07 | PRD, architecture, 14 ADRs, schema, REST API, realtime protocol, threat model, permission matrix and roadmap written and cross-checked |
+| M1a — Toolchain, scaffold, database, CI | 2026-12-07 | pnpm workspace with nine packages and three processes; TypeScript pinned to 6.0.3; baseline migration with owner and DML-only app roles; pg-boss schema installed by the migration step; health endpoints; Compose stack; three non-root container images; CI |
 
 ## Milestone tracker
 
 | Milestone | State | Notes |
 |---|---|---|
-| M1a Toolchain, scaffold, database, CI | In progress | |
+| M1a Toolchain, scaffold, database, CI | Done | See "M1a results" below |
 | M1b Identity, HTTP layer, design system | Not started | Next after M1a |
 | M2 Tenancy and authorization | Not started | |
 | M3 Messaging and realtime delivery | Not started | |
@@ -44,6 +46,39 @@ M1 is delivered in two parts:
 | 4 | DM membership restore on `dm.create`; last member of a private channel cannot leave, and the channel is soft-deleted if that member leaves the workspace; new error `LAST_MEMBER` | SCHEMA §4.11–4.12, PERMISSIONS §4.2, API §1.3, §4.2, §4.3, §4.5, ROADMAP M3 |
 | 5 | Two more items to verify (document size rejection, sweep cost) | this file, ROADMAP M3 |
 | — | Health endpoints renamed to `/api/health/live` and `/api/health/ready` to match the M1a brief | API §4.10, ARCHITECTURE §11.4 |
+
+## M1a results (2026-12-07)
+
+| Topic | Result |
+|---|---|
+| TypeScript | **Pinned to 6.0.3.** Under 7.0.2 the spike's `next build`, `tsc`, `drizzle-kit generate` and `vitest run` passed, but `pnpm exec eslint .` failed with `Error: typescript-eslint does not support TS 7.0.` (typescript-eslint 8.74.0). Evidence in ARCHITECTURE §15.4 F-2 |
+| Next.js | 16.5.0, not 16.5.1: pnpm's one-day release-age policy rejected 16.5.1 on its publish day (F-7) |
+| pg-boss | Schema `pgboss` is installed by `pnpm db:migrate` as the owner; the worker runs as `syncspace_app` with `migrate: false` and `createSchema: false`, and enqueues and processes the heartbeat job. The fallback (granting the app role DDL on `pgboss`) was not needed |
+| Database roles | `syncspace_app` is denied `CREATE TABLE`, `DROP TABLE`, `ALTER TABLE`, `TRUNCATE`, `CREATE SCHEMA`, temporary tables and DDL in `pgboss`; default privileges give it DML on tables created by later migrations. Proven by `packages/testing/test/database.int.test.ts` |
+| Health | `web`: `/api/health/live`, `/api/health/ready`. `realtime`, `worker`: `/healthz`, `/readyz`. Status words only, `Cache-Control: no-store` |
+
+Deviations from the Phase 0 documents, all recorded where they apply:
+
+| Deviation | Reason | Recorded in |
+|---|---|---|
+| Test databases are migrated from empty, not cloned from a template | A template clone does not carry database-level privileges | ADR 0014, ARCHITECTURE §13 |
+| The `server-only` guard is replaced by a tested lint rule | Same protection, no dependency | ARCHITECTURE §5.2 |
+| Apps import infrastructure packages directly | Needed for start-up, health and shutdown | ARCHITECTURE §5.2 |
+| One multi-target `Dockerfile`; `scripts/`; extra root config files | See ARCHITECTURE §6 | ARCHITECTURE §6 |
+| The migration runner is a separate entry point, `@syncspace/db/migrate` | Keeps owner-only code out of the web bundle | `packages/db/package.json` |
+| On Windows the processes also accept an IPC `{type:"shutdown"}` message | Windows has no SIGTERM delivery between processes; the tests use the IPC path on Windows and real SIGTERM on Linux (CI) | `packages/observability/src/lifecycle.ts` |
+
+Known limits of M1a:
+
+- Long-running pg-boss supervision and schedules under the DML-only role have
+  only been exercised for minutes, not hours. If a maintenance step turns out
+  to need DDL, apply the documented fallback. Re-check in M3 when real jobs
+  exist.
+- The `web` container exits with code 143 on SIGTERM (Next.js default) rather
+  than draining; graceful shutdown for `web` is an MR item.
+- No migration image or deploy step exists; deployment is out of scope until
+  MR.
+- `pnpm audit` reports one moderate, development-only advisory (F-8).
 
 ## Decisions
 
@@ -89,10 +124,10 @@ Each has an owner (the developer) and a milestone; none blocks starting M1.
 
 | Item | Why open | Milestone | Fallback |
 |---|---|---|---|
-| TypeScript 7.0 works with Next.js 16.5, Drizzle Kit 0.31 and Vitest 5 | New major compiler; cannot be proven without code | M1, first task | Pin TypeScript 6.0.3 |
 | Better Auth route paths and core schema match API §3 and SCHEMA §4.1–4.4 | Written from the library's documented conventions, not from a running instance | M1 | Conform the docs to the pinned version |
 | Better Auth can store session credentials hashed | Would close residual risk R-2 | M1 | Keep R-2 as accepted |
-| pg-boss schema installation can run in the migration step with runtime migration off | Keeps "no DDL from app processes" | M1 | Grant the app role the `pgboss` schema only |
+| pg-boss keeps working for days under the DML-only role (supervision, schedules, archival) | Verified in M1a only for start, enqueue and process | M3 | Grant the app role the `pgboss` schema only |
+| `typescript-eslint` supports TypeScript 7 | Blocks the move from 6.0.3 | Check at each dependency update | Stay on 6.0.x |
 | Hocuspocus 4 attaches to a shared HTTP server; provider fetches a fresh ticket per reconnect | Library integration details | M4, first task | Second port in the same process |
 | `@hocuspocus/extension-redis` works across two instances alongside `ioredis` 6 | Extension pins `ioredis` 5.6 | MR | Route `/collab` by document ID |
 | An update that pushes a document over 5 MiB can actually be rejected | By the time the server sees the size, Yjs has already merged the update into the in-memory document; a CRDT update cannot simply be un-applied | M4 spike, before feature work | Stop persisting the document, switch it to read-only for everyone, raise an alert; the last stored state under the limit stays valid |
@@ -100,7 +135,7 @@ Each has an owner (the developer) and a milestone; none blocks starting M1.
 
 ## Open defects
 
-None. There is no code yet.
+None.
 
 Known documentation limitations:
 
@@ -136,16 +171,20 @@ None blocks M1 – M5.
 
 ## Next task
 
-**M1, task 1 — toolchain spike and scaffolding.**
+**M1b — identity, HTTP layer and design system foundation.**
 
-1. Create the pnpm workspace skeleton from ARCHITECTURE §6 with TypeScript
-   strict.
-2. Verify TypeScript 7.0.2 with Next.js 16.5.1, Drizzle Kit 0.31.11 and
-   Vitest 5.1.2 on a trivial build, typecheck and test; record the result in
-   this file and in ARCHITECTURE §15 (flag F-2). Fall back to 6.0.3 if needed.
-3. Add Docker Compose (PostgreSQL 18, Redis), the `db` package with an empty
-   migration, and the GitHub Actions pipeline skeleton.
-4. Then continue with Better Auth integration per ROADMAP M1.
+1. Integrate Better Auth (email and password, sessions) in `apps/web` with
+   its tables generated as a Drizzle migration; verify the two Better Auth
+   items in "Items to verify" and conform API §3 and SCHEMA §4.1–4.4 to the
+   pinned version.
+2. Build the cross-cutting HTTP layer: error envelope from
+   `@syncspace/contracts`, request ID, Origin check, CSP, rate limiting.
+3. Profile endpoints with contracts, policy checks and tests.
+4. Design system foundation (tokens, base components) and the auth screens.
+5. Extend the Playwright suite to sign-up and sign-in.
 
-Read first: `CLAUDE.md`, ROADMAP M1, ARCHITECTURE §5–§6 and §13, ADR 0002,
-0004, 0006 and 0014.
+Read first: `CLAUDE.md`, ROADMAP M1, API §1–§3, SCHEMA §4.1–4.4,
+THREAT_MODEL (sessions, CSRF), ADR 0003 and 0004.
+
+Before starting: `docker compose -f infra/docker/compose.yaml up -d --wait`
+and `pnpm db:migrate`.
