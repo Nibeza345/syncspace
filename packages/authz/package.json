@@ -2,7 +2,7 @@
   "name": "@syncspace/authz",
   "version": "0.0.0",
   "private": true,
-  "description": "Authorization policy (empty until M2)",
+  "description": "Authorization policy (self-service permissions from M1b; workspace matrices in M2)",
   "type": "module",
   "exports": {
     ".": {

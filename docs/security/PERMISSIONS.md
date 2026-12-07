@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR) |
-| Version | 1.2 (2026-12-07) — DM restore covers every keyed participant |
+| Version | 1.3 (2026-12-07) — self-service permissions implemented (M1b) |
 | Related | [ADR 0005](../adr/0005-authorization-policy-module.md) · [API](../api/API.md) · [Threat model](THREAT_MODEL.md) · [Schema](../database/SCHEMA.md) |
 
 ## 1. Model
@@ -165,6 +165,12 @@ per-user grant.
 | `document.snapshot.restore` | ◐ | ◐ | ◐ | ◐ | Effective access ≥ editor |
 
 ### 4.4 Self-service (any authenticated user)
+
+`account.read`, `account.update`, `session.list` and `session.revoke` are
+implemented in `@syncspace/authz` since M1b (`can()`, default deny) and
+covered by its table-driven test (`packages/authz/test/policy.unit.test.ts`).
+A denial is reported as `404 NOT_FOUND`; for `session.revoke` that covers
+both an unknown token and another user's token.
 
 | Permission | Rule |
 |---|---|
