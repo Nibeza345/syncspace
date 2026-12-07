@@ -20,8 +20,12 @@ would not exercise it.
     renderer, client-side sequence and gap handling.
   - *Integration*: services, route handlers, the gateway and jobs against a
     **real PostgreSQL and a real Redis**. No mocks of the database or Redis.
-    Each test file gets its own database cloned from a migrated template, so
-    files run in parallel in isolation.
+    Each test file gets its own database, so files run in parallel in
+    isolation. (Implementation note, M1a: the database is created empty and
+    migrated, not cloned from a template. `CREATE DATABASE ... TEMPLATE` does
+    not copy database-level privileges, so a clone would lose
+    `REVOKE TEMPORARY ... FROM PUBLIC` and differ from a migrated database.
+    Revisit if migration time per file becomes noticeable.)
 - **Playwright** (1.65.2) for end-to-end tests with **multiple browser
   contexts as different users** in one test: one user sends, another
   receives; one admin removes, the removed user's tabs lose access.

@@ -176,14 +176,26 @@ flowchart TD
     contracts["contracts"]
 ```
 
-Rules, enforced by ESLint import-boundary rules in CI:
+The diagram shows the domain dependencies. An app may also import the
+infrastructure packages directly (`config`, `observability`, `db`, `bus`,
+`jobs`) for start-up, health checks and shutdown. `@syncspace/testing` is
+imported from test files only.
+
+Rules 1–4 are enforced by ESLint (`eslint.config.mjs`: `no-restricted-imports`
+generated from the table in §5.1, plus two local rules), and a unit test
+(`packages/testing/test/lint-boundaries.unit.test.ts`) proves that violations
+fail lint:
 
 1. Dependencies point downward only, as drawn. No cycles.
 2. Apps never import other apps.
 3. Browser (client component) code imports only `@syncspace/contracts` among
-   the shared packages. Server-only packages are marked with the
-   `server-only` guard.
-4. Only `@syncspace/db` imports `drizzle-orm` and `pg`. Only `@syncspace/bus`
+   the shared packages, and nothing from `apps/web/src/lib/server`. Browser
+   code is any file with the `"use client"` directive and everything under
+   `apps/web/src/features` and `apps/web/src/components`. (Phase 0 planned the
+   `server-only` package as the guard; the lint rule covers the same ground
+   with no extra dependency and is tested.)
+4. Only `@syncspace/db` imports `drizzle-orm` and `pg` (the test harness may
+   also use `pg`, to create and drop test databases). Only `@syncspace/bus`
    imports `ioredis`. Only `@syncspace/jobs` imports `pg-boss`. Only
    `apps/web` imports `better-auth` and `next`.
 5. Inside `@syncspace/core`, a module may call another module only through
@@ -230,14 +242,28 @@ syncspace/
 │   ├── core/                 src/identity/, tenancy/, messaging/, documents/, notifications/, audit/
 │   └── testing/
 ├── infra/
-│   └── docker/               compose.yaml (postgres, redis), Dockerfiles
+│   └── docker/               compose.yaml (postgres, redis, valkey profile),
+│                             Dockerfile (targets web, realtime, worker),
+│                             postgres/init-roles.sh
+├── scripts/                  dev.mjs, clean.mjs, secret-scan.mjs (Node, cross-platform)
 ├── docs/                     this documentation
 ├── .github/workflows/        ci.yml
-├── package.json  pnpm-workspace.yaml  tsconfig.base.json
+├── package.json  pnpm-workspace.yaml  pnpm-lock.yaml
+├── tsconfig.base.json  tsconfig.json  tsconfig.tests.json
+├── eslint.config.mjs  vitest.config.ts  .prettierrc.json  .prettierignore
+├── .env.example  .gitignore  .gitattributes  .dockerignore  .node-version
 └── README.md  CLAUDE.md
 ```
 
-None of this exists yet; it is created in M1.
+The skeleton was created in M1a. Additions to the Phase 0 plan, each with its
+reason: `scripts/` (the brief requires cross-platform scripts, so they are
+Node files rather than shell); `infra/docker/postgres/init-roles.sh` (role
+creation is scripted once and shared by Compose and CI); one multi-target
+`Dockerfile` instead of three files (the three images share every build
+stage); `tsconfig.json` and `tsconfig.tests.json` (project references for
+`tsc -b`, and a typecheck of the test files); the root configuration files of
+ESLint, Vitest, Prettier, Docker and Node. Tests live in `test/` beside each
+package's `src/`, named `*.unit.test.ts` or `*.int.test.ts`.
 
 ## 7. Key flows
 
@@ -512,18 +538,23 @@ Full analysis: [THREAT_MODEL.md](../security/THREAT_MODEL.md).
 - Secrets come from environment variables validated at start-up by
   `@syncspace/config`; none are committed.
 
-## 13. Local development, test and CI (planned for M1)
+## 13. Local development, test and CI
 
 - **Local infra**: Docker Compose runs PostgreSQL 18 and Redis; the three
   processes run on the host with `pnpm dev`.
 - **Tests**: Vitest for unit tests and for integration tests that run against
   the real PostgreSQL and Redis from Compose (each test file gets its own
-  database created from a migrated template). Playwright for end-to-end tests
+  database, created empty and migrated by the same two steps as
+  `pnpm db:migrate`, and its own Redis key prefix). Playwright for end-to-end tests
   using several browser contexts as different users.
 - **CI (GitHub Actions)**: on every push and pull request — install with a
   frozen lockfile, typecheck, lint (including import boundaries), unit and
   integration tests with service containers, build, Playwright E2E,
-  `pnpm audit`, a secret scan and the documentation consistency check.
+  `pnpm audit` at high severity, a secret scan, and a build of the three
+  container images. The integration suite runs twice, against Redis and
+  against Valkey. Third-party actions are pinned to commit SHAs and the
+  workflow token is read-only. The documentation consistency check is still
+  run by hand at the end of each session.
 
 ## 14. Deployment assumptions
 
@@ -548,9 +579,9 @@ because it also moves when a pre-release is published).
 
 | Package | Stable version | Licence | Version published | Notes |
 |---|---|---|---|---|
-| `next` | 16.5.1 | MIT | 2026-12-07 | `latest`. 16.6 exists only as canary |
+| `next` | 16.5.0 | MIT | 2026-12-02 | Pinned one patch behind `latest` (16.5.1, published 2026-12-07): pnpm 12's default release-age policy refuses versions less than one day old. See flag F-7 |
 | `react`, `react-dom` | 19.3.1 | MIT | 2026-10-14 | `latest` (registry modified 2026-12-04 by canary builds) |
-| `typescript` | 7.0.2 | Apache-2.0 | 2026-07-08 | `latest`; 7.1 is RC (registry modified 2026-12-07). See flag F-2 |
+| `typescript` | 6.0.3 | Apache-2.0 | 2026-04-16 | Latest 6.x. `latest` is 7.0.2, rejected in the M1a spike. See flag F-2 |
 | `tailwindcss` | 4.3.5 | MIT | 2026-11-06 | `latest` |
 | `zod` | 4.6.7 | MIT | 2026-10-12 | `latest` |
 | `better-auth` | 1.7.30 | MIT | 2026-12-07 | `latest`; 1.8 is beta. Peer ranges accept Next 16, React 19, `drizzle-orm ^0.45.2`, `pg ^8` |
@@ -578,6 +609,31 @@ because it also moves when a pre-release is published).
 | `@opentelemetry/api` | 1.10.0 | Apache-2.0 | 2026-10-20 | Tracing and metrics API |
 | `rate-limiter-flexible` | 11.7.1 | ISC | 2026-12-05 | Redis-backed rate limiting with in-memory fallback |
 
+Development tooling added in M1a (each checked with `npm view` on 2026-12-07):
+
+| Package | Version | Licence | Version published | Use |
+|---|---|---|---|---|
+| `eslint` | 10.16.0 | MIT | 2026-11-27 | Linting and import boundaries |
+| `typescript-eslint` | 8.74.0 | MIT | 2026-11-23 | TypeScript parser and rules for ESLint |
+| `@eslint/js` | 10.0.1 | MIT | 2026-02-06 | ESLint's recommended rule set |
+| `globals` | 17.15.0 | MIT | 2026-12-01 | Global variable lists for ESLint |
+| `prettier` | 3.10.2 | MIT | 2026-12-03 | Formatting |
+| `@tailwindcss/postcss` | 4.3.5 | MIT | 2026-11-06 | Tailwind 4 PostCSS plugin used by Next.js |
+| `postcss` | 8.5.34 | MIT | 2026-11-27 | Required by the Tailwind plugin |
+| `@types/node` | 24.19.4 | MIT | 2026-11-25 | Node 24 types |
+| `@types/pg` | 8.23.1 | MIT | 2026-08-17 | Types for `pg` |
+| `@types/react` | 19.3.3 | MIT | 2026-11-25 | React types |
+| `@types/react-dom` | 19.3.0 | MIT | 2026-09-09 | React DOM types |
+
+Installed in M1a from §15.1 and the table above: `next`, `react`,
+`react-dom`, `typescript`, `tailwindcss`, `zod`, `drizzle-orm`,
+`drizzle-kit`, `pg`, `ioredis`, `pg-boss`, `uuid`, `vitest`,
+`@playwright/test`, `pino`. Not yet installed: `better-auth`, `ws`, Tiptap,
+Yjs, Hocuspocus, `@opentelemetry/api`, `rate-limiter-flexible`.
+
+Container images used by Compose, CI and the Dockerfile: `postgres:18.1`,
+`redis:8.4-alpine`, `valkey/valkey:8.1-alpine`, `node:24.22.3-slim`.
+
 ### 15.3 Runtime and infrastructure (not npm packages)
 
 | Component | Version line | Licence | Notes |
@@ -591,11 +647,13 @@ because it also moves when a pre-release is published).
 | # | Flag | Assessment |
 |---|---|---|
 | F-1 | **Drizzle 1.0 is at release-candidate stage** (`1.0.0-rc.6`). | Decision 6 requires the stable line, so SyncSpace pins `drizzle-orm` 0.45.x / `drizzle-kit` 0.31.x. A migration to 1.0 is expected during the project; it is scheduled as a task after 1.0 has been stable for 30 days, and the schema avoids APIs documented as changing. Not a pre-release dependency today. |
-| F-2 | **TypeScript 7 is a new major** (native compiler). | It is the stable `latest`. Compatibility of Next.js 16.5, Drizzle Kit and Vitest tooling with TypeScript 7 is verified in the first task of M1. Fallback: pin `typescript` 6.0.3 (latest 6.x), which needs no design change. |
+| F-2 | **TypeScript 7 is a new major** (native compiler). | **Resolved in M1a: pinned to 6.0.3.** The spike (2026-12-07) ran a trivial project under TypeScript 7.0.2: `next build` (16.5.0), `tsc --noEmit`, `drizzle-kit generate` (0.31.11) and `vitest run` (5.1.2) all exited 0, but `pnpm exec eslint .` with `typescript-eslint` 8.74.0 exited 2 with `Error: typescript-eslint does not support TS 7.0.` (it points to its issue 10940, which tracks support for TS ≥ 7.1). Linting, including the import-boundary rules, is a quality gate, so the fallback applies. With 6.0.3 all five commands exited 0. Revisit when `typescript-eslint` supports TypeScript 7. |
 | F-3 | **`y-prosemirror` is not used directly.** Its last publish was 2025-07-03 (1.3.7), about 17 months ago. | Tiptap 3 depends on its own maintained binding `@tiptap/y-tiptap` instead, so the low activity of `y-prosemirror` does not affect SyncSpace. Recorded because decision 10 implies a Yjs–ProseMirror binding. |
 | F-4 | **`@hocuspocus/extension-redis` pins `ioredis ~5.6.1`**, while SyncSpace's own client is `ioredis` 6.1.1. | Two major versions of `ioredis` would coexist in `realtime` when the extension is enabled. pnpm isolates them and they do not share objects, so this is acceptable; it is re-checked when multi-instance collaboration is tested in MR. |
 | F-5 | **Redis server licensing.** Redis 7.4 and later are not BSD-licensed; Redis 8 is offered under RSALv2, SSPLv1 or AGPLv3. | SyncSpace uses Redis as an unmodified network service and does not distribute it, which all three options permit. To keep the option of a permissive licence, only commands also present in Valkey (BSD-3-Clause) are used, and CI runs the integration suite against Valkey as well. |
 | F-6 | `better-auth` and the Tiptap packages publish very frequently (both had releases on the verification date). | Healthy maintenance, but exact versions are pinned and upgraded deliberately, with the E2E suite as the gate. |
+| F-7 | **pnpm 12 refuses packages published less than one day ago** (`minimumReleaseAge`, a supply-chain default). | Kept on. On 2026-12-07 it rejected `next` 16.5.1 (published that day), so 16.5.0 is pinned; take 16.5.1 or later in the next dependency update. pnpm also blocks dependency build scripts by default; only `esbuild` is allowed (`allowBuilds` in `pnpm-workspace.yaml`). |
+| F-8 | `pnpm audit` reports one **moderate** advisory (GHSA-67mh-4wv8-2f99) in `esbuild` ≤ 0.24.2, reached only through `drizzle-kit` → `@esbuild-kit/esm-loader` (deprecated). | Development-time only: it concerns esbuild's dev server, which `drizzle-kit generate` does not start, and nothing from it ships in the images. CI fails at high severity and above. Goes away with the Drizzle 1.0 upgrade (F-1). |
 
 Nothing in the decided stack is pre-release, unmaintained or under a licence
 incompatible with a closed- or open-source SyncSpace: all npm dependencies are
