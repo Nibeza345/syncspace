@@ -5,7 +5,7 @@ import {
   signInRequestSchema,
   signUpRequestSchema,
 } from "@syncspace/contracts";
-import { findSessionOwner, userExistsByEmail } from "@syncspace/db";
+import { findSessionById, userExistsByEmail } from "@syncspace/db";
 import type { z } from "zod";
 import { authorize } from "./api";
 import { getAuth } from "./auth";
@@ -133,11 +133,15 @@ const ROUTES: Record<AuthPath, RouteSpec> = {
     method: "POST",
     session: "required",
     prepare: async (request, current) => {
-      const parsed = await body(request, revokeSessionRequestSchema);
-      const owner = await findSessionOwner(getServerResources().db, parsed.token);
-      // Unknown token and another user's token look the same: 404.
-      authorize(needs(current), "session.revoke", owner ?? "");
-      return { body: parsed, limits: [{ rule: "write", key: userKey(current, request) }] };
+      const { sessionId } = await body(request, revokeSessionRequestSchema);
+      const target = await findSessionById(getServerResources().db, sessionId);
+      // Unknown ID and another user's session look the same: 404.
+      authorize(needs(current), "session.revoke", target?.userId ?? "");
+      // Better Auth revokes by credential, which only the server ever sees.
+      return {
+        body: { token: target?.token ?? "" },
+        limits: [{ rule: "write", key: userKey(current, request) }],
+      };
     },
   },
   "revoke-other-sessions": {
@@ -159,8 +163,22 @@ const ROUTES: Record<AuthPath, RouteSpec> = {
  */
 const signUpGate = new Semaphore(4);
 
-/** Properties removed from success bodies: the raw session token stays in the cookie. */
-const STRIPPED_PROPERTIES = ["token", "url", "redirect"];
+/** Top-level properties removed from success bodies (redirect hints for browsers). */
+const STRIPPED_TOP_LEVEL = ["url", "redirect"];
+
+/**
+ * Removes every `token` property at any depth. Session credentials live only
+ * in the HttpOnly cookie; clients identify sessions by `id` (API.md §3).
+ */
+export function withoutTokens(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutTokens);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== "token")
+      .map(([key, inner]) => [key, withoutTokens(inner)]),
+  );
+}
 
 function pathOf(request: Request): string {
   return new URL(request.url).pathname.replace(/^\/api\/auth\/?/, "");
@@ -274,10 +292,10 @@ async function handle(request: Request, requestId: string): Promise<Response> {
   }
 
   const text = await response.text();
-  let payload: unknown = text === "" ? null : (JSON.parse(text) as unknown);
+  let payload = withoutTokens(text === "" ? null : (JSON.parse(text) as unknown));
   if (payload !== null && typeof payload === "object" && !Array.isArray(payload)) {
     payload = Object.fromEntries(
-      Object.entries(payload).filter(([key]) => !STRIPPED_PROPERTIES.includes(key)),
+      Object.entries(payload).filter(([key]) => !STRIPPED_TOP_LEVEL.includes(key)),
     );
   }
   return jsonResponse(payload, { status: response.status, requestId, headers });

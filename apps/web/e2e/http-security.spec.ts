@@ -16,7 +16,11 @@ const STATE_CHANGING: { method: "POST" | "PATCH"; path: string; data: unknown }[
     path: "/api/auth/change-password",
     data: { currentPassword: "fake-password-1", newPassword: "fake-password-2" },
   },
-  { method: "POST", path: "/api/auth/revoke-session", data: { token: "fake-token" } },
+  {
+    method: "POST",
+    path: "/api/auth/revoke-session",
+    data: { sessionId: "0193a5b2-7c1e-7a10-9f6b-2f1d3c4b5a69" },
+  },
   { method: "POST", path: "/api/auth/revoke-other-sessions", data: {} },
   { method: "PATCH", path: "/api/v1/me", data: { name: "Mallory" } },
 ];

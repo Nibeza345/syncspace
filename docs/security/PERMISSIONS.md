@@ -170,7 +170,8 @@ per-user grant.
 implemented in `@syncspace/authz` since M1b (`can()`, default deny) and
 covered by its table-driven test (`packages/authz/test/policy.unit.test.ts`).
 A denial is reported as `404 NOT_FOUND`; for `session.revoke` that covers
-both an unknown token and another user's token.
+both an unknown session ID and another user's session (sessions are named by
+ID; the credential never leaves the server).
 
 | Permission | Rule |
 |---|---|

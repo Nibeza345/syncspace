@@ -56,8 +56,13 @@ export const changePasswordRequestSchema = z.strictObject({
   revokeOtherSessions: z.literal(true).optional(),
 });
 
+/**
+ * `POST /api/auth/revoke-session`. Sessions are identified to clients by ID
+ * only; the server looks up the session credential itself after checking
+ * that the caller owns the session.
+ */
 export const revokeSessionRequestSchema = z.strictObject({
-  token: z.string().min(1).max(512),
+  sessionId: z.uuid(),
 });
 
 export const userSchema = z.object({
@@ -101,10 +106,12 @@ export const meResponseSchema = dataEnvelope(
 export const updateMeRequestSchema = z.strictObject({ name: displayNameSchema });
 export const updateMeResponseSchema = dataEnvelope(userSchema);
 
-/** One item of `GET /api/auth/list-sessions`, as the account page uses it. */
+/**
+ * One item of `GET /api/auth/list-sessions`, as the account page uses it.
+ * No session credential: the front door removes every `token` property.
+ */
 export const authSessionSchema = z.object({
   id: z.string(),
-  token: z.string(),
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),
   expiresAt: z.coerce.date(),

@@ -5,6 +5,8 @@ import {
   errorWithoutRequestId,
   newAccount,
   newPassword,
+  SESSION_COOKIE,
+  sessionTokenOf,
   signIn,
   signUp,
   uniqueIp,
@@ -157,39 +159,49 @@ test.describe("identity API (FR-001 – FR-005)", () => {
     ).toBe(200);
 
     const own = (await (await second.request.get("/api/auth/get-session")).json()) as {
-      session: { token: string };
+      session: { id: string };
     };
     const sessions = (await (await second.request.get("/api/auth/list-sessions")).json()) as {
-      token: string;
+      id: string;
     }[];
     expect(sessions).toHaveLength(2);
-    const other = sessions.find((s) => s.token !== own.session.token);
+    const other = sessions.find((s) => s.id !== own.session.id);
     expect(other).toBeDefined();
 
     const revoked = await second.request.post("/api/auth/revoke-session", {
       ...origin,
-      data: { token: other?.token },
+      data: { sessionId: other?.id },
     });
     expect(revoked.status()).toBe(200);
     expect((await first.request.get("/api/v1/me")).status()).toBe(401);
     expect((await second.request.get("/api/v1/me")).status()).toBe(200);
   });
 
-  test("a session token of another user cannot be revoked", async () => {
+  test("another user's session and an unknown session ID both give the same 404", async () => {
     const victim = await apiClient();
     await signUp(victim, newAccount("victim"));
-    const victimToken = (
+    const victimSessionId = (
       (await (await victim.get("/api/auth/get-session")).json()) as {
-        session: { token: string };
+        session: { id: string };
       }
-    ).session.token;
+    ).session.id;
     const attacker = await apiClient();
     await signUp(attacker, newAccount("attacker"));
-    const response = await attacker.post("/api/auth/revoke-session", {
-      data: { token: victimToken },
+    const foreign = await attacker.post("/api/auth/revoke-session", {
+      data: { sessionId: victimSessionId },
     });
-    expect(response.status()).toBe(404);
+    const unknown = await attacker.post("/api/auth/revoke-session", {
+      data: { sessionId: "0193a5b2-7c1e-7a10-9f6b-2f1d3c4b5a69" },
+    });
+    expect(foreign.status()).toBe(404);
+    expect(unknown.status()).toBe(404);
+    expect(await errorWithoutRequestId(foreign)).toEqual(await errorWithoutRequestId(unknown));
     expect((await victim.get("/api/v1/me")).status()).toBe(200);
+    // The old credential-based body is rejected.
+    const legacy = await attacker.post("/api/auth/revoke-session", {
+      data: { token: "fake-token" },
+    });
+    expect(legacy.status()).toBe(422);
   });
 
   test("changing the password signs out every other session (M1 criterion 6)", async ({
@@ -243,12 +255,10 @@ test.describe("identity API (FR-001 – FR-005)", () => {
   test("a session token alone, without the cookie signature, is not accepted (R-2)", async () => {
     const owner = await apiClient();
     await signUp(owner, newAccount("r2"));
-    const { session } = (await (await owner.get("/api/auth/get-session")).json()) as {
-      session: { token: string };
-    };
+    const token = await sessionTokenOf(owner);
     for (const cookie of [
-      `syncspace.session_token=${session.token}`,
-      `syncspace.session_token=${session.token}.fake-signature-0000000000000000000000000000`,
+      `${SESSION_COOKIE}=${token}`,
+      `${SESSION_COOKIE}=${token}.fake-signature-0000000000000000000000000000`,
     ]) {
       const thief = await apiClient();
       const response = await thief.get("/api/v1/me", { headers: { Cookie: cookie } });

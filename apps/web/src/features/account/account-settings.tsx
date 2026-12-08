@@ -216,7 +216,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
 type SessionsState =
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "ready"; sessions: AuthSession[]; currentToken: string };
+  | { status: "ready"; sessions: AuthSession[]; currentId: string };
 
 const sessionListSchema = z.array(authSessionSchema);
 
@@ -227,7 +227,7 @@ function SessionRow({
 }: {
   session: AuthSession;
   current: boolean;
-  onRevoke: (token: string) => Promise<boolean>;
+  onRevoke: (sessionId: string) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -267,7 +267,7 @@ function SessionRow({
                 loading={pending}
                 onClick={async () => {
                   setPending(true);
-                  const ok = await onRevoke(session.token);
+                  const ok = await onRevoke(session.id);
                   setPending(false);
                   if (ok) setOpen(false);
                 }}
@@ -310,15 +310,18 @@ function SessionsSection({ version }: { version: number }) {
     const ordered = [...sessions.data].sort(
       (a, b) => b.updatedAt.getTime() - a.updatedAt.getTime(),
     );
-    setState({ status: "ready", sessions: ordered, currentToken: current.data.session.token });
+    setState({ status: "ready", sessions: ordered, currentId: current.data.session.id });
   }, []);
 
   useEffect(() => {
     void load();
   }, [load, version]);
 
-  async function revoke(token: string): Promise<boolean> {
-    const result = await callApi("/api/auth/revoke-session", { method: "POST", body: { token } });
+  async function revoke(sessionId: string): Promise<boolean> {
+    const result = await callApi("/api/auth/revoke-session", {
+      method: "POST",
+      body: { sessionId },
+    });
     if (!result.ok) {
       toast({
         title: "Could not sign out the session",
@@ -379,7 +382,7 @@ function SessionsSection({ version }: { version: number }) {
               <SessionRow
                 key={session.id}
                 session={session}
-                current={session.token === state.currentToken}
+                current={session.id === state.currentId}
                 onRevoke={revoke}
               />
             ))}

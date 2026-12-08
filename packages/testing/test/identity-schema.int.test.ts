@@ -2,7 +2,7 @@ import {
   closePool,
   createDatabase,
   createPool,
-  findSessionOwner,
+  findSessionById,
   newId,
   type Pool,
   userExistsByEmail,
@@ -132,7 +132,7 @@ describe("identity tables (SCHEMA §4.1–§4.4)", () => {
     expect(Number(left.rows[0]?.n)).toBe(0);
   });
 
-  it("looks up users by email and sessions by token for the front door", async () => {
+  it("looks up users by email and sessions by ID for the front door", async () => {
     const db = createDatabase(app);
     const userId = newId();
     const email = `lookup-${userId}@example.test`;
@@ -141,13 +141,14 @@ describe("identity tables (SCHEMA §4.1–§4.4)", () => {
       email,
     ]);
     const token = `fake-token-${newId()}`;
+    const sessionId = newId();
     await app.query(
       "INSERT INTO sessions (id, user_id, token, expires_at) VALUES ($1, $2, $3, now() + interval '1 day')",
-      [newId(), userId, token],
+      [sessionId, userId, token],
     );
     expect(await userExistsByEmail(db, email.toUpperCase())).toBe(true);
     expect(await userExistsByEmail(db, `missing-${email}`)).toBe(false);
-    expect(await findSessionOwner(db, token)).toBe(userId);
-    expect(await findSessionOwner(db, "fake-unknown-token")).toBeNull();
+    expect(await findSessionById(db, sessionId)).toEqual({ userId, token });
+    expect(await findSessionById(db, newId())).toBeNull();
   });
 });

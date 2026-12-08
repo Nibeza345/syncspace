@@ -76,3 +76,17 @@ export async function errorWithoutRequestId(response: APIResponse): Promise<unkn
   const { requestId: _requestId, ...rest } = body.error;
   return rest;
 }
+
+export const SESSION_COOKIE = "syncspace.session_token";
+
+/**
+ * The raw session credential held by a client's cookie jar. The cookie value
+ * is `<token>.<signature>`; the token is what the database stores. Tests use
+ * it to prove it never appears in a response body or a log.
+ */
+export async function sessionTokenOf(client: APIRequestContext | BrowserContext): Promise<string> {
+  const { cookies } = await client.storageState();
+  const cookie = cookies.find((c) => c.name === SESSION_COOKIE);
+  if (cookie === undefined) throw new Error("no session cookie");
+  return decodeURIComponent(cookie.value).split(".")[0] ?? "";
+}

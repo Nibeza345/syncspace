@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR) |
-| Version | 1.3 (2026-12-07) — §3 conformed to Better Auth 1.7.29 and the front door; §6 client IP |
+| Version | 1.4 (2026-12-08) — §3: sessions identified by ID; no credential in any response body |
 | Related | [ADR 0003](../adr/0003-rest-api-and-zod-contracts.md) · [Permissions](../security/PERMISSIONS.md) · [Schema](../database/SCHEMA.md) · [Realtime protocol](REALTIME_PROTOCOL.md) |
 
 ## 1. Conventions
@@ -169,19 +169,25 @@ applies the `/api/v1` rules before Better Auth runs:
   `{ code, message }` bodies. Better Auth's errors are mapped as listed in
   the "Errors" column; anything else becomes `400 BAD_REQUEST` (or
   `500 INTERNAL` for a server error) with no library message.
-- The raw session token is removed from the sign-up, sign-in and
-  change-password response bodies (`token`, `url` and `redirect` are
-  dropped); the credential travels only in the `HttpOnly` cookie.
+- **No session credential reaches the browser.** Every property named
+  `token` is removed from every response body at any depth (sign-up,
+  sign-in, get-session, list-sessions, change-password and the rest), and
+  `url` and `redirect` are dropped from the top level. The credential
+  travels only in the `HttpOnly` cookie. Clients identify sessions by
+  `sessions.id`; the server resolves the credential itself after the
+  ownership check. The E2E test `session-tokens.spec.ts` walks every
+  successful response body and fails on a `token` property or any live
+  credential value.
 
 | Method | Path | Auth | Request | Response | Errors | Tables | Rate limit |
 |---|---|---|---|---|---|---|---|
 | POST | `/api/auth/sign-up/email` | none | `{ "name", "email", "password" }`: name 1–80 chars after trimming, email ≤ 254 chars, password 10–128 chars | `200 { "user" }` + session cookie (signed in) | `409 CONFLICT` when the email (case-insensitive) is taken, including the loser of a concurrent sign-up | `users`, `accounts`, `sessions` | `auth-signup` |
 | POST | `/api/auth/sign-in/email` | none | `{ "email", "password" }` | `200 { "user" }` + session cookie | `401 UNAUTHENTICATED` "Email or password is incorrect." for unknown email and wrong password alike (same status, body and hashing work) | `users`, `accounts`, `sessions` | `auth-signin` |
 | POST | `/api/auth/sign-out` | Session | none (any body is ignored) | `200 { "success": true }`; cookie cleared, session row deleted | — | `sessions` | `write` |
-| GET | `/api/auth/get-session` | optional | — | `200 { "user", "session" }` or `200 null` | — | `sessions`, `users` | `read` (keyed by client IP when signed out) |
+| GET | `/api/auth/get-session` | optional | — | `200 { "user", "session" }` or `200 null`; `session` has `id`, `userId`, `createdAt`, `updatedAt`, `expiresAt`, `ipAddress`, `userAgent` and no credential | — | `sessions`, `users` | `read` (keyed by client IP when signed out) |
 | POST | `/api/auth/change-password` | Session | `{ "currentPassword", "newPassword", "revokeOtherSessions"?: true }`; `revokeOtherSessions` is forced to `true` and `false` is rejected | `200 { "user" }` + a new session cookie | `422 VALIDATION_FAILED` with `details.fields.currentPassword` when the current password is wrong | `accounts`, `sessions` | `auth-signin` (IP, and the account's email) |
-| GET | `/api/auth/list-sessions` | Session | — | `200` array of the caller's sessions: `id`, `token`, `userId`, `createdAt`, `updatedAt`, `expiresAt`, `ipAddress`, `userAgent` | — | `sessions` | `read` |
-| POST | `/api/auth/revoke-session` | Session | `{ "token" }` of one of the caller's own sessions | `200 { "status": true }` | `404 NOT_FOUND` for an unknown token or another user's token (`session.revoke`) | `sessions` | `write` |
+| GET | `/api/auth/list-sessions` | Session | — | `200` array of the caller's sessions: `id`, `userId`, `createdAt`, `updatedAt`, `expiresAt`, `ipAddress`, `userAgent` (no credential) | — | `sessions` | `read` |
+| POST | `/api/auth/revoke-session` | Session | `{ "sessionId": "uuid" }` of one of the caller's own sessions; the front door looks up the credential and passes it to Better Auth | `200 { "status": true }` | `404 NOT_FOUND`, with an identical body, for an unknown ID and for another user's session (`session.revoke`) | `sessions` | `write` |
 | POST | `/api/auth/revoke-other-sessions` | Session | none | `200 { "status": true }` | — | `sessions` | `write` |
 
 Session cookie: `syncspace.session_token` (`__Secure-syncspace.session_token`
@@ -190,9 +196,8 @@ host-only, `Max-Age` 7 days, re-issued when the sliding expiry is extended.
 Its value is the session token followed by an HMAC signature made with
 `AUTH_SECRET`; Better Auth rejects an unsigned or wrongly signed value.
 
-`list-sessions` returns tokens because `revoke-session` takes one; the
-current session is the one whose `token` equals `get-session`'s
-`session.token`.
+The current session is the one in `list-sessions` whose `id` equals
+`get-session`'s `session.id`.
 
 Hooks: after sign-out, session revocation and password change, `web` will
 publish a `session.revoked` control event so open sockets close

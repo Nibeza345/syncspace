@@ -1,6 +1,14 @@
 import { expect, test } from "@playwright/test";
 import { UNREACHABLE } from "@syncspace/testing";
-import { apiClient, newAccount, newPassword, signIn, signUp } from "./support/clients";
+import {
+  apiClient,
+  newAccount,
+  newPassword,
+  SESSION_COOKIE,
+  sessionTokenOf,
+  signIn,
+  signUp,
+} from "./support/clients";
 import { E2E_AUTH_SECRET, startWebServer, type WebServer } from "./support/server";
 
 /**
@@ -49,10 +57,9 @@ test.describe("log capture", () => {
       ).status(),
     ).toBe(401);
 
-    const sessions = (await (await second.get("/api/auth/list-sessions")).json()) as {
-      token: string;
-    }[];
-    secrets.push(...sessions.map((s) => s.token));
+    expect((await second.get("/api/auth/list-sessions")).status()).toBe(200);
+    const secondToken = await sessionTokenOf(second);
+    secrets.push(secondToken);
 
     const nextPassword = newPassword();
     secrets.push(nextPassword);
@@ -65,7 +72,7 @@ test.describe("log capture", () => {
     const failing = await apiClient({ baseURL: broken.url });
     const failed = await failing.post("/api/auth/sign-in/email", {
       data: { email: account.email, password: account.password },
-      headers: { Cookie: `syncspace.session_token=${sessions[0]?.token ?? "x"}.fake-signature` },
+      headers: { Cookie: `${SESSION_COOKIE}=${secondToken}.fake-signature` },
     });
     expect(failed.status()).toBe(500);
     const errorBody = (await failed.json()) as { error: { code: string; message: string } };

@@ -21,12 +21,19 @@ export async function userExistsByEmail(db: Database, email: string): Promise<bo
   return rows.length === 1;
 }
 
-/** The user who owns the session with this token, or `null` if none does. */
-export async function findSessionOwner(db: Database, token: string): Promise<string | null> {
+/**
+ * The owner and credential of the session with this ID, or `null`. Server
+ * use only: the credential is passed to Better Auth to revoke the session
+ * and never returned to a client.
+ */
+export async function findSessionById(
+  db: Database,
+  sessionId: string,
+): Promise<{ userId: string; token: string } | null> {
   const rows = await db
-    .select({ userId: sessions.userId })
+    .select({ userId: sessions.userId, token: sessions.token })
     .from(sessions)
-    .where(eq(sessions.token, token))
+    .where(eq(sessions.id, sessionId))
     .limit(1);
-  return rows[0]?.userId ?? null;
+  return rows[0] ?? null;
 }
