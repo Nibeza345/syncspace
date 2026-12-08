@@ -1,47 +1,102 @@
 /**
  * Authorization policy module (ADR 0005, docs/security/PERMISSIONS.md).
  *
- * M1b holds the self-service permissions of PERMISSIONS.md §4.4 that the
- * identity endpoints need. The organization and workspace matrices, their
- * fact loaders and the exhaustive matrix test arrive in M2. The default is
- * deny: a permission this module does not know is never allowed.
+ * `can(db, actor, permission, resource)` loads the facts from PostgreSQL and
+ * applies the rules in `rules.ts`. It is the only code that turns roles and
+ * memberships into decisions; a lint rule forbids comparing roles elsewhere.
+ * The default is deny.
  */
+import type { Executor } from "@syncspace/db";
+import {
+  loadOrganizationFacts,
+  loadWorkspaceFacts,
+  type OrganizationResource,
+  type WorkspaceResource,
+} from "./facts.js";
+import {
+  type Decision,
+  decide,
+  type OrganizationFacts,
+  type SelfServicePermission,
+  type WorkspaceFacts,
+} from "./rules.js";
+
+export * from "./rules.js";
+export {
+  loadOrganizationFacts,
+  loadWorkspaceFacts,
+  type OrganizationResource,
+  type WorkspaceResource,
+} from "./facts.js";
 
 /** The authenticated caller. Authentication alone grants nothing. */
 export interface Actor {
   userId: string;
 }
 
-/** Self-service permissions (PERMISSIONS.md §4.4) implemented so far. */
-export const SELF_SERVICE_PERMISSIONS = [
-  "account.read",
-  "account.update",
-  "session.list",
-  "session.revoke",
-] as const;
-
-export type SelfServicePermission = (typeof SELF_SERVICE_PERMISSIONS)[number];
-
-/** The account or session owner the action targets. */
+/** The account or session owner a self-service action targets. */
 export interface OwnedResource {
+  kind?: "self";
   ownerId: string;
 }
 
-export type Decision = { allowed: true } | { allowed: false; reason: DenyReason };
+export type Resource = OwnedResource | OrganizationResource | WorkspaceResource;
 
-/** `not_owner` maps to `404 NOT_FOUND` (PERMISSIONS.md §1, outcome mapping). */
-export type DenyReason = "unknown_permission" | "not_owner";
-
-const ALLOW: Decision = { allowed: true };
+export type CheckResult<F> = Decision & { facts: F };
 
 /**
- * `can(actor, permission, resource)`. Self-service rule: own account and own
- * sessions only. Pure and synchronous: the facts (who owns the resource) come
- * from the caller's own session, so no lookup is needed.
+ * Self-service decisions (PERMISSIONS §4.4) need no lookup: the owner comes
+ * from the caller's own session or a row the caller already resolved.
  */
-export function can(actor: Actor, permission: string, resource: OwnedResource): Decision {
-  if (!(SELF_SERVICE_PERMISSIONS as readonly string[]).includes(permission)) {
-    return { allowed: false, reason: "unknown_permission" };
+export function canSelf(
+  actor: Actor,
+  permission: SelfServicePermission | string,
+  resource: OwnedResource,
+): Decision {
+  return decide(permission, { kind: "self", actorId: actor.userId, ownerId: resource.ownerId });
+}
+
+/** Loads the facts for a workspace resource and decides. */
+export async function checkWorkspace(
+  db: Executor,
+  actor: Actor,
+  permission: string,
+  resource: Omit<WorkspaceResource, "kind">,
+): Promise<CheckResult<WorkspaceFacts & { organizationId: string | null }>> {
+  const facts = await loadWorkspaceFacts(db, actor.userId, { kind: "workspace", ...resource });
+  return { ...decide(permission, facts), facts };
+}
+
+/** Loads the facts for an organization resource and decides. */
+export async function checkOrganization(
+  db: Executor,
+  actor: Actor,
+  permission: string,
+  resource: Omit<OrganizationResource, "kind">,
+): Promise<CheckResult<OrganizationFacts>> {
+  const facts = await loadOrganizationFacts(db, actor.userId, {
+    kind: "organization",
+    ...resource,
+  });
+  return { ...decide(permission, facts), facts };
+}
+
+/** `can(db, actor, permission, resource) → allow | deny(reason)`. */
+export async function can(
+  db: Executor,
+  actor: Actor,
+  permission: string,
+  resource: Resource,
+): Promise<Decision> {
+  if (resource.kind === "workspace") {
+    const { kind: _kind, ...rest } = resource;
+    const { facts: _facts, ...decision } = await checkWorkspace(db, actor, permission, rest);
+    return decision;
   }
-  return actor.userId === resource.ownerId ? ALLOW : { allowed: false, reason: "not_owner" };
+  if (resource.kind === "organization") {
+    const { kind: _kind, ...rest } = resource;
+    const { facts: _facts, ...decision } = await checkOrganization(db, actor, permission, rest);
+    return decision;
+  }
+  return canSelf(actor, permission, resource);
 }

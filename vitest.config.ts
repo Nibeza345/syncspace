@@ -12,7 +12,12 @@ export default defineConfig({
         test: {
           name: "unit",
           environment: "node",
-          include: ["packages/*/test/**/*.unit.test.ts", "apps/*/test/**/*.unit.test.ts"],
+          include: [
+            "packages/*/test/**/*.unit.test.ts",
+            "apps/*/test/**/*.unit.test.ts",
+            // The policy matrix keeps the name PERMISSIONS.md §7 gives it.
+            "packages/authz/test/matrix.test.ts",
+          ],
         },
       },
       {

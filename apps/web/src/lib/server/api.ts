@@ -1,4 +1,4 @@
-import { can, type SelfServicePermission } from "@syncspace/authz";
+import { canSelf, type SelfServicePermission } from "@syncspace/authz";
 import { assertSameOrigin, HttpError, jsonResponse, withRequestContext } from "./http";
 import { enforceRateLimits, type RateLimitName } from "./rate-limits";
 import { getServerResources } from "./resources";
@@ -56,7 +56,7 @@ export function authorize(
   permission: SelfServicePermission,
   ownerId: string,
 ): void {
-  const decision = can({ userId: current.user.id }, permission, { ownerId });
+  const decision = canSelf({ userId: current.user.id }, permission, { ownerId });
   if (!decision.allowed) {
     throw new HttpError("NOT_FOUND", "Not found.", { securityEvent: "authorization_denied" });
   }
