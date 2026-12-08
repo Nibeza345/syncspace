@@ -1,7 +1,12 @@
 /**
- * Domain services, grouped by module: identity, tenancy, messaging,
- * documents, notifications, audit (docs/architecture/ARCHITECTURE.md §5.3).
+ * Domain services, grouped by module (docs/architecture/ARCHITECTURE.md §5.3).
  *
- * Empty in M1a. The identity module arrives in M1b.
+ * M2a: tenancy (organizations, workspaces, members) and its audit entries.
+ * Every decision is made by @syncspace/authz; every query lives in
+ * @syncspace/db.
  */
-export {};
+export * from "./context.js";
+export * from "./errors.js";
+export * from "./tenancy/organizations.js";
+export * from "./tenancy/workspaces.js";
+export { auditEntryView } from "./tenancy/audit.js";

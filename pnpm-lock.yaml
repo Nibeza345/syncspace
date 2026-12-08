@@ -452,12 +452,18 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@syncspace/authz':
+        specifier: workspace:*
+        version: link:../authz
       '@syncspace/bus':
         specifier: workspace:*
         version: link:../bus
       '@syncspace/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@syncspace/core':
+        specifier: workspace:*
+        version: link:../core
       '@syncspace/observability':
         specifier: workspace:*
         version: link:../observability

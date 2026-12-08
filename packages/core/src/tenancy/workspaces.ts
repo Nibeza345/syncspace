@@ -1,0 +1,311 @@
+import {
+  checkWorkspace,
+  seesMemberEmails,
+  seesRestrictedMemberList,
+  type WorkspaceFacts,
+  workspaceMemberActions,
+  workspacePermissionsOf,
+} from "@syncspace/authz";
+import type {
+  AuditEntry,
+  UpdateWorkspaceRequest,
+  WorkspaceDetail,
+  WorkspaceMember,
+  WorkspaceRole,
+} from "@syncspace/contracts";
+import {
+  deleteWorkspaceMember,
+  type Executor,
+  findWorkspace,
+  getWorkspaceMember,
+  isWorkspaceSlugTaken,
+  listAuditEntries,
+  listWorkspaceMembers,
+  lockWorkspace,
+  makeWorkspaceOwner,
+  setWorkspaceMemberRole,
+  softDeleteWorkspace,
+  type Transaction,
+  updateWorkspace as updateWorkspaceRow,
+  type WorkspaceMemberRow,
+  type WorkspaceRow,
+} from "@syncspace/db";
+import { type ServiceContext, decodeCursor, pageOf } from "../context.js";
+import { DomainError, denial, isUniqueViolation, notFound } from "../errors.js";
+import { auditEntryView, recordAudit } from "./audit.js";
+
+/**
+ * Workspaces and their members (API.md §4.3). Every decision goes through
+ * `@syncspace/authz`; changes lock the workspace row first and re-read the
+ * facts inside that transaction, so concurrent changes cannot break the
+ * last-owner invariant (PERMISSIONS §5 rule 5).
+ */
+
+type Facts = WorkspaceFacts & { organizationId: string | null };
+
+async function require(
+  db: Executor,
+  actorId: string,
+  permission: string,
+  resource: { workspaceId: string; targetUserId?: string; newRole?: WorkspaceRole },
+): Promise<Facts> {
+  const result = await checkWorkspace(db, { userId: actorId }, permission, resource);
+  if (!result.allowed) throw denial(result.reason, "workspace");
+  return result.facts;
+}
+
+/** Locks the workspace row, or answers 404 for a missing or deleted workspace. */
+async function lock(tx: Transaction, workspaceId: string): Promise<void> {
+  if (!(await lockWorkspace(tx, workspaceId))) throw notFound();
+}
+
+export function workspaceView(
+  row: WorkspaceRow,
+  role: WorkspaceRole,
+  facts: WorkspaceFacts,
+): WorkspaceDetail {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    organizationName: row.organizationName,
+    name: row.name,
+    slug: row.slug,
+    role,
+    createdAt: row.createdAt.toISOString(),
+    permissions: workspacePermissionsOf(facts),
+  };
+}
+
+function memberView(row: WorkspaceMemberRow, facts: WorkspaceFacts): WorkspaceMember {
+  return {
+    user: {
+      id: row.userId,
+      name: row.name,
+      image: row.image,
+      ...(seesMemberEmails(facts) ? { email: row.email } : {}),
+    },
+    role: row.role,
+    joinedAt: row.joinedAt.toISOString(),
+    actions: workspaceMemberActions(facts, { userId: row.userId, role: row.role }),
+  };
+}
+
+async function detail(db: Executor, workspaceId: string, facts: Facts): Promise<WorkspaceDetail> {
+  const row = await findWorkspace(db, workspaceId);
+  if (row === null || facts.actorRole === null) throw notFound();
+  return workspaceView(row, facts.actorRole, facts);
+}
+
+export async function getWorkspace(ctx: ServiceContext, workspaceId: string) {
+  const facts = await require(ctx.db, ctx.actor.userId, "workspace.read", { workspaceId });
+  return detail(ctx.db, workspaceId, facts);
+}
+
+export async function updateWorkspace(
+  ctx: ServiceContext,
+  workspaceId: string,
+  changes: UpdateWorkspaceRequest,
+): Promise<WorkspaceDetail> {
+  try {
+    return await ctx.db.transaction(async (tx) => {
+      await lock(tx, workspaceId);
+      const facts = await require(tx, ctx.actor.userId, "workspace.update", { workspaceId });
+      const before = await findWorkspace(tx, workspaceId);
+      if (before === null) throw notFound();
+      if (
+        changes.slug !== undefined &&
+        changes.slug !== before.slug &&
+        (await isWorkspaceSlugTaken(tx, before.organizationId, changes.slug))
+      ) {
+        throw slugTaken();
+      }
+      await updateWorkspaceRow(tx, workspaceId, changes);
+      await recordAudit(tx, {
+        organizationId: before.organizationId,
+        workspaceId,
+        actorId: ctx.actor.userId,
+        action: "workspace.updated",
+        targetType: "workspace",
+        targetId: workspaceId,
+        metadata: {
+          before: { name: before.name, slug: before.slug },
+          after: { name: changes.name ?? before.name, slug: changes.slug ?? before.slug },
+        },
+      });
+      return detail(tx, workspaceId, facts);
+    });
+  } catch (error) {
+    if (isUniqueViolation(error)) throw slugTaken();
+    throw error;
+  }
+}
+
+export function slugTaken(): DomainError {
+  return new DomainError("NAME_TAKEN", "This address is already in use.", {
+    fields: { slug: "This address is already in use." },
+  });
+}
+
+export async function deleteWorkspace(ctx: ServiceContext, workspaceId: string): Promise<void> {
+  await ctx.db.transaction(async (tx) => {
+    await lock(tx, workspaceId);
+    const facts = await require(tx, ctx.actor.userId, "workspace.delete", { workspaceId });
+    await softDeleteWorkspace(tx, workspaceId);
+    await recordAudit(tx, {
+      organizationId: facts.organizationId,
+      workspaceId,
+      actorId: ctx.actor.userId,
+      action: "workspace.deleted",
+      targetType: "workspace",
+      targetId: workspaceId,
+      metadata: {},
+    });
+  });
+}
+
+/** `org.workspace.claim` (FR-021): an organization owner becomes a workspace owner. */
+export async function claimWorkspace(
+  ctx: ServiceContext,
+  workspaceId: string,
+): Promise<WorkspaceDetail> {
+  return ctx.db.transaction(async (tx) => {
+    await lock(tx, workspaceId);
+    const facts = await require(tx, ctx.actor.userId, "org.workspace.claim", { workspaceId });
+    const previousRole = await makeWorkspaceOwner(tx, workspaceId, ctx.actor.userId);
+    await recordAudit(tx, {
+      organizationId: facts.organizationId,
+      workspaceId,
+      actorId: ctx.actor.userId,
+      action: "workspace.claimed",
+      targetType: "user",
+      targetId: ctx.actor.userId,
+      metadata: { previousRole, role: "owner" },
+    });
+    const after = await require(tx, ctx.actor.userId, "workspace.read", { workspaceId });
+    return detail(tx, workspaceId, after);
+  });
+}
+
+export async function leaveWorkspace(ctx: ServiceContext, workspaceId: string): Promise<void> {
+  await ctx.db.transaction(async (tx) => {
+    await lock(tx, workspaceId);
+    const facts = await require(tx, ctx.actor.userId, "workspace.leave", { workspaceId });
+    await deleteWorkspaceMember(tx, workspaceId, ctx.actor.userId);
+    await recordAudit(tx, {
+      organizationId: facts.organizationId,
+      workspaceId,
+      actorId: ctx.actor.userId,
+      action: "workspace.member.left",
+      targetType: "user",
+      targetId: ctx.actor.userId,
+      metadata: { role: facts.actorRole },
+    });
+  });
+}
+
+export async function listMembers(
+  ctx: ServiceContext,
+  workspaceId: string,
+  query: {
+    limit: number;
+    cursor?: string | undefined;
+    role?: WorkspaceRole | undefined;
+    query?: string | undefined;
+  },
+) {
+  const facts = await require(ctx.db, ctx.actor.userId, "member.list", { workspaceId });
+  const after = decodeCursor(query.cursor);
+  if (after === null) throw new DomainError("BAD_REQUEST", "The cursor is not valid.");
+  const rows = await listWorkspaceMembers(ctx.db, workspaceId, {
+    afterUserId: after,
+    limit: query.limit + 1,
+    role: query.role,
+    namePrefix: query.query,
+    // Guests see only people they share a conversation or document with
+    // (PERMISSIONS §4.1). Conversations and documents arrive in M3 and M4;
+    // until then that set is the guest alone.
+    onlyUserIds: seesRestrictedMemberList(facts) ? [ctx.actor.userId] : undefined,
+  });
+  const page = pageOf(rows, query.limit, (row) => row.userId);
+  return { data: page.items.map((row) => memberView(row, facts)), nextCursor: page.nextCursor };
+}
+
+export async function updateMemberRole(
+  ctx: ServiceContext,
+  workspaceId: string,
+  userId: string,
+  role: WorkspaceRole,
+): Promise<WorkspaceMember> {
+  return ctx.db.transaction(async (tx) => {
+    await lock(tx, workspaceId);
+    const facts = await require(tx, ctx.actor.userId, "member.role.update", {
+      workspaceId,
+      targetUserId: userId,
+      newRole: role,
+    });
+    const previous = facts.target?.role ?? null;
+    if (previous !== role) {
+      await setWorkspaceMemberRole(tx, workspaceId, userId, role);
+      await recordAudit(tx, {
+        organizationId: facts.organizationId,
+        workspaceId,
+        actorId: ctx.actor.userId,
+        action: "workspace.member.role_changed",
+        targetType: "user",
+        targetId: userId,
+        metadata: { from: previous, to: role },
+      });
+    }
+    // Recompute the actions with the facts after the change.
+    const after = await require(tx, ctx.actor.userId, "member.list", { workspaceId });
+    const row = await getWorkspaceMember(tx, workspaceId, userId);
+    if (row === null) throw notFound();
+    return memberView(row, after);
+  });
+}
+
+export async function removeMember(
+  ctx: ServiceContext,
+  workspaceId: string,
+  userId: string,
+): Promise<void> {
+  await ctx.db.transaction(async (tx) => {
+    await lock(tx, workspaceId);
+    const facts = await require(tx, ctx.actor.userId, "member.remove", {
+      workspaceId,
+      targetUserId: userId,
+    });
+    await deleteWorkspaceMember(tx, workspaceId, userId);
+    await recordAudit(tx, {
+      organizationId: facts.organizationId,
+      workspaceId,
+      actorId: ctx.actor.userId,
+      action: "workspace.member.removed",
+      targetType: "user",
+      targetId: userId,
+      metadata: { role: facts.target?.role ?? null },
+    });
+  });
+}
+
+export async function listWorkspaceAudit(
+  ctx: ServiceContext,
+  workspaceId: string,
+  query: {
+    limit: number;
+    cursor?: string | undefined;
+    action?: string | undefined;
+    actorId?: string | undefined;
+  },
+): Promise<{ data: AuditEntry[]; nextCursor: string | null }> {
+  await require(ctx.db, ctx.actor.userId, "audit.read", { workspaceId });
+  const before = decodeCursor(query.cursor);
+  if (before === null) throw new DomainError("BAD_REQUEST", "The cursor is not valid.");
+  const rows = await listAuditEntries(
+    ctx.db,
+    { workspaceId },
+    { beforeId: before, limit: query.limit + 1, action: query.action, actorId: query.actorId },
+  );
+  const page = pageOf(rows, query.limit, (row) => row.id);
+  return { data: page.items.map(auditEntryView), nextCursor: page.nextCursor };
+}
