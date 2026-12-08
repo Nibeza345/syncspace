@@ -5,6 +5,12 @@ import * as schema from "./schema/index.js";
 export type Pool = pg.Pool;
 export type Database = NodePgDatabase<typeof schema>;
 
+/** A transaction opened with `db.transaction(...)`. */
+export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/** Anything queries can run on: the pool-backed database or a transaction. */
+export type Executor = Database | Transaction;
+
 export interface PoolOptions {
   connectionString: string;
   /** Shown in `pg_stat_activity`; use the process name. */
