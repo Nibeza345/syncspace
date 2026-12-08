@@ -77,6 +77,21 @@ describe("import boundaries (ARCHITECTURE §5)", { timeout: 60_000 }, () => {
     ).toEqual([]);
   });
 
+  it("the type-stripped web server uses only erasable syntax", async () => {
+    const cases = [
+      "export enum Mode {\n  A,\n}\n",
+      "export namespace Edge {\n  export const x = 1;\n}\n",
+      "export class Gate {\n  constructor(private readonly limit: number) {}\n}\n",
+    ];
+    for (const code of cases) {
+      const found = await violations("apps/web/server/bad.ts", code);
+      expect(found.join("\n"), code).toMatch(/no-restricted-syntax.*not erasable/);
+    }
+    expect(await violations("apps/web/server/ok.ts", 'export type Mode = "a" | "b";\n')).toEqual(
+      [],
+    );
+  });
+
   it("browser code may import @syncspace/contracts", async () => {
     expect(
       await violations(

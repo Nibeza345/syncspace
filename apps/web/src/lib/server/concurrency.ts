@@ -6,8 +6,11 @@ export class Semaphore {
   private active = 0;
   private readonly waiting: (() => void)[] = [];
 
-  constructor(private readonly limit: number) {
+  private readonly limit: number;
+
+  constructor(limit: number) {
     if (!Number.isInteger(limit) || limit < 1) throw new Error("limit must be a positive integer");
+    this.limit = limit;
   }
 
   async run<T>(task: () => Promise<T>): Promise<T> {

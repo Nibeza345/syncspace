@@ -239,5 +239,28 @@ export default tseslint.config(
       ],
     },
   },
+  // apps/web/server runs through Node's type stripping (ARCHITECTURE §15.5):
+  // only erasable TypeScript syntax works there. apps/web/tsconfig.json also
+  // sets erasableSyntaxOnly; this rule keeps the guarantee if it changes.
+  {
+    files: ["apps/web/server/**/*.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "TSEnumDeclaration",
+          message: "Enums are not erasable; Node's type stripping cannot run them.",
+        },
+        {
+          selector: "TSModuleDeclaration[kind!='global']",
+          message: "Namespaces are not erasable; Node's type stripping cannot run them.",
+        },
+        {
+          selector: "TSParameterProperty",
+          message: "Parameter properties are not erasable; assign the field in the constructor.",
+        },
+      ],
+    },
+  },
   ...boundaryConfigs,
 );
