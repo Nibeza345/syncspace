@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { type BrowserContext, expect, type Page, test } from "@playwright/test";
+import { type Browser, type BrowserContext, expect, type Page, test } from "@playwright/test";
 import {
   browserContext,
   newAccount,
@@ -306,46 +306,75 @@ test.describe("settings and claim", () => {
 
 test.describe("accessibility of the tenancy screens", () => {
   for (const theme of ["light", "dark"] as const) {
-    test(`onboarding, shell, members, settings, audit and organization settings: no serious violations (${theme})`, async ({
-      browser,
-    }) => {
-      const context = await browser.newContext({
-        baseURL: MAIN_URL,
-        colorScheme: theme,
-        extraHTTPHeaders: { "X-Forwarded-For": uniqueIp() },
-      });
-      await signUpIn(context, newAccount(`axe-tenancy-${theme}`));
-      const page = await context.newPage();
-      await page.goto("/onboarding");
-      await expect(page.locator("h1")).toBeVisible();
-      expect(await seriousViolations(page), `/onboarding (${theme})`).toEqual([]);
+    test.describe(`${theme} theme`, () => {
+      // One signed-in owner with a seeded member, shared by the cases below;
+      // each case is one page or one open overlay.
+      let storageState: Awaited<ReturnType<BrowserContext["storageState"]>>;
+      let organizationId: string;
+      let workspaceId: string;
+      let memberName: string;
+      const ip = uniqueIp();
 
-      const { organizationId, workspaceId } = await createOrgIn(context);
-      const member = await signedInUser(`axe-member-${theme}`);
-      await seedMember(organizationId, workspaceId, member.userId, "member");
-      for (const path of [
-        `/w/${workspaceId}`,
-        `/w/${workspaceId}/members`,
-        `/w/${workspaceId}/settings`,
-        `/w/${workspaceId}/audit`,
-        `/o/${organizationId}/settings`,
-      ]) {
-        await page.goto(path);
+      test.beforeAll(async ({ browser }) => {
+        const context = await browser.newContext({
+          baseURL: MAIN_URL,
+          extraHTTPHeaders: { "X-Forwarded-For": ip },
+        });
+        await signUpIn(context, newAccount(`axe-tenancy-${theme}`));
+        ({ organizationId, workspaceId } = await createOrgIn(context));
+        const member = await signedInUser(`axe-member-${theme}`);
+        memberName = member.account.name;
+        await seedMember(organizationId, workspaceId, member.userId, "member");
+        storageState = await context.storageState();
+        await context.close();
+      });
+
+      async function open(browser: Browser, path: () => string) {
+        const context = await browser.newContext({
+          baseURL: MAIN_URL,
+          colorScheme: theme,
+          storageState,
+          extraHTTPHeaders: { "X-Forwarded-For": ip },
+        });
+        const page = await context.newPage();
+        await page.goto(path());
         await expect(page.locator("h1")).toBeVisible();
         await page.waitForLoadState("networkidle");
-        expect(await seriousViolations(page), `${path} (${theme})`).toEqual([]);
+        return { context, page };
       }
-      // With the role dialog and the switcher open.
-      await page.goto(`/w/${workspaceId}/members`);
-      await page.getByRole("button", { name: `Actions for ${member.account.name}` }).click();
-      await page.getByRole("menuitem", { name: "Change role…" }).click();
-      await expect(page.getByRole("dialog")).toBeVisible();
-      expect(await seriousViolations(page), `role dialog (${theme})`).toEqual([]);
-      await page.keyboard.press("Escape");
-      await page.getByRole("button", { name: /Switch workspace/ }).click();
-      await expect(page.getByRole("menu")).toBeVisible();
-      expect(await seriousViolations(page), `switcher (${theme})`).toEqual([]);
-      await context.close();
+
+      const pages: [string, () => string][] = [
+        ["onboarding", () => "/onboarding"],
+        ["workspace overview", () => `/w/${workspaceId}`],
+        ["members", () => `/w/${workspaceId}/members`],
+        ["workspace settings", () => `/w/${workspaceId}/settings`],
+        ["audit log", () => `/w/${workspaceId}/audit`],
+        ["organization settings", () => `/o/${organizationId}/settings`],
+      ];
+      for (const [label, path] of pages) {
+        test(`${label}: no serious violations`, async ({ browser }) => {
+          const { context, page } = await open(browser, path);
+          expect(await seriousViolations(page), `${path()} (${theme})`).toEqual([]);
+          await context.close();
+        });
+      }
+
+      test("role dialog open: no serious violations", async ({ browser }) => {
+        const { context, page } = await open(browser, () => `/w/${workspaceId}/members`);
+        await page.getByRole("button", { name: `Actions for ${memberName}` }).click();
+        await page.getByRole("menuitem", { name: "Change role…" }).click();
+        await expect(page.getByRole("dialog")).toBeVisible();
+        expect(await seriousViolations(page)).toEqual([]);
+        await context.close();
+      });
+
+      test("workspace switcher open: no serious violations", async ({ browser }) => {
+        const { context, page } = await open(browser, () => `/w/${workspaceId}`);
+        await page.getByRole("button", { name: /Switch workspace/ }).click();
+        await expect(page.getByRole("menu")).toBeVisible();
+        expect(await seriousViolations(page)).toEqual([]);
+        await context.close();
+      });
     });
   }
 });
