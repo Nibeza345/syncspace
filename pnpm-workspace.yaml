@@ -5,3 +5,13 @@ packages:
 # Dependencies allowed to run install scripts. Everything else is blocked.
 allowBuilds:
   esbuild: true
+
+# better-auth declares drizzle-kit and vitest as optional peers. pnpm links an
+# optional peer whenever the workspace already has it, which put drizzle-kit
+# (and esbuild through it) and vitest into the web production tree. These
+# scoped overrides remove the two peers from better-auth only; packages/db
+# keeps drizzle-kit as a dev dependency and the root keeps vitest. CI fails
+# if either, or esbuild, appears in the deployed web tree.
+overrides:
+  "better-auth>drizzle-kit": "-"
+  "better-auth>vitest": "-"
