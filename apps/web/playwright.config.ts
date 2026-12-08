@@ -17,9 +17,7 @@ export default defineConfig({
   // failure can be read without signing in; the HTML report is uploaded as an
   // artifact only when the run fails.
   reporter:
-    process.env.CI !== undefined
-      ? [["github"], ["list"], ["html", { open: "never" }]]
-      : "list",
+    process.env.CI !== undefined ? [["github"], ["list"], ["html", { open: "never" }]] : "list",
   use: {
     baseURL: MAIN_URL,
     trace: "retain-on-failure",
