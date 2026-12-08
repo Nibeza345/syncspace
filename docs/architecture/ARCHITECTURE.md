@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Approved design for MVP (M1–M5, MR) |
-| Version | 1.2 (2026-12-07) — M1b: custom web server, identity, own rate limiter, design system |
+| Version | 1.3 (2026-12-08) — M2a: container smoke test, web tree without build tooling, type-stripping rules (§15.5) |
 | Related | [PRD](../product/PRD.md) · [ADR index](../adr/README.md) · [Schema](../database/SCHEMA.md) · [API](../api/API.md) · [Realtime protocol](../api/REALTIME_PROTOCOL.md) · [Threat model](../security/THREAT_MODEL.md) |
 
 ## 1. Summary
@@ -574,7 +574,14 @@ Full analysis: [THREAT_MODEL.md](../security/THREAT_MODEL.md).
   frozen lockfile, typecheck, lint (including import boundaries), unit and
   integration tests with service containers, build, Playwright E2E,
   `pnpm audit` at high severity, a secret scan, and a build of the three
-  container images. The integration suite runs twice, against Redis and
+  container images. Since M2a each image is also started against migrated
+  PostgreSQL and Redis and must pass its readiness check; the web image then
+  passes a smoke test (sign-up, `GET /api/v1/me`, sign-out, the security
+  headers and the Origin check, `scripts/container-smoke.mjs`) and must not
+  contain `drizzle-kit`, `esbuild`, `vitest` or `vite`. E2E failures appear as
+  public annotations (Playwright's `github` reporter), and the report, traces
+  and server log are uploaded as an artifact for 7 days, only on failure.
+  The integration suite runs twice, against Redis and
   against Valkey. Third-party actions are pinned to commit SHAs and the
   workflow token is read-only. The documentation consistency check
   (`pnpm check:docs`) runs in CI since M1b.
@@ -683,8 +690,31 @@ Container images used by Compose, CI and the Dockerfile: `postgres:18.1`,
 | F-5 | **Redis server licensing.** Redis 7.4 and later are not BSD-licensed; Redis 8 is offered under RSALv2, SSPLv1 or AGPLv3. | SyncSpace uses Redis as an unmodified network service and does not distribute it, which all three options permit. To keep the option of a permissive licence, only commands also present in Valkey (BSD-3-Clause) are used, and CI runs the integration suite against Valkey as well. |
 | F-6 | `better-auth` and the Tiptap packages publish very frequently (both had releases on the verification date). | Healthy maintenance, but exact versions are pinned and upgraded deliberately, with the E2E suite as the gate. |
 | F-7 | **pnpm 12 refuses packages published less than one day ago** (`minimumReleaseAge`, a supply-chain default). | Kept on. On 2026-12-07 it rejected `next` 16.5.1 (published that day), so 16.5.0 is pinned; take 16.5.1 or later in the next dependency update. Re-checked at the start of M1b (2026-12-07 19:47 UTC): 16.5.1 is still inside the window; its changes are documentation backports and packaging fixes, with no security advisory against 16.5.0. pnpm also blocks dependency build scripts by default; only `esbuild` is allowed (`allowBuilds` in `pnpm-workspace.yaml`). |
-| F-8 | `pnpm audit` reports one **moderate** advisory (GHSA-67mh-4wv8-2f99) in `esbuild` ≤ 0.24.2, reached only through `drizzle-kit` → `@esbuild-kit/esm-loader` (deprecated). | Development-time only: it concerns esbuild's dev server, which `drizzle-kit generate` does not start, and nothing from it ships in the images. CI fails at high severity and above. Goes away with the Drizzle 1.0 upgrade (F-1). |
+| F-8 | `pnpm audit` reports one **moderate** advisory (GHSA-67mh-4wv8-2f99) in `esbuild` ≤ 0.24.2, reached only through `drizzle-kit` → `@esbuild-kit/esm-loader` (deprecated). | Development-time only: it concerns esbuild's dev server, which `drizzle-kit generate` does not start. Until M2a, `drizzle-kit` also reached the web production tree as a resolved optional peer of `better-auth` (pnpm links an optional peer that the workspace already has). Since M2a the scoped overrides `better-auth>drizzle-kit: "-"` and `better-auth>vitest: "-"` in `pnpm-workspace.yaml` remove both peers from `better-auth` only (`packages/db` keeps `drizzle-kit` as a dev dependency), and the CI images job fails if `drizzle-kit`, `esbuild`, `vitest` or `vite` is present in the web image. CI fails the audit at high severity and above. Goes away with the Drizzle 1.0 upgrade (F-1). |
 
 Nothing in the decided stack is pre-release, unmaintained or under a licence
-incompatible with a closed- or open-source SyncSpace: all npm dependencies are
-MIT, ISC or Apache-2.0.
+incompatible with a closed- or open-source SyncSpace: npm runtime dependencies
+are MIT, ISC or Apache-2.0, the self-hosted fonts are OFL-1.1, and the
+development-only `@axe-core/playwright` and `axe-core` are MPL-2.0.
+
+### 15.5 Production web process and Node type stripping
+
+The production `web` process runs `node server/main.ts` (the image's `CMD`),
+using Node 24's built-in type stripping instead of a compile step. The custom
+server is about 300 lines in two files; compiling it separately would add a
+second build pipeline and a `dist` directory to keep in step with the Next.js
+build, while type stripping runs the reviewed source directly and the same
+file runs in development (`--dev`), E2E and the image.
+
+Type stripping only removes type annotations; it cannot transform code. So
+`apps/web/server` may use only **erasable** TypeScript syntax: no `enum`, no
+`namespace` with runtime code, no constructor parameter properties
+(`constructor(private x: T)`), no legacy decorators, and type-only imports
+must be marked `type`. Two guards enforce it:
+
+- `apps/web/tsconfig.json` sets `erasableSyntaxOnly`, so `tsc` rejects
+  non-erasable syntax anywhere in the web app (it found one parameter
+  property in `src/lib/server/concurrency.ts`, rewritten in M2a);
+- an ESLint rule for `apps/web/server/**` reports enums, namespaces and
+  parameter properties, tested in `lint-boundaries.unit.test.ts`, so the
+  guarantee holds even if the tsconfig changes.

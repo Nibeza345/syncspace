@@ -1,12 +1,18 @@
 # SyncSpace — Project Status
 
-_Last updated: 2026-12-07 (M1b implemented; M1 closes when CI is green on `main`)_
+_Last updated: 2026-12-08 (M1 accepted; M2a Part 1 done, Part 2 in progress)_
 
 ## Current phase
 
-**M1b — identity, HTTP security layer, design system foundation:
-implemented; every M1 criterion has a named passing test locally. M1 closes
-when CI is green on `main` for the final commit. Next: M2.**
+**M2a — M1b follow-ups, tenancy, authorization, audit, workspace shell:
+in progress.** Part 1 (the M1b review follow-ups) is done; Part 2 (tenancy
+and authorization) is next. Invitations follow in M2b.
+
+M1 was accepted on 2026-12-08 with CI run 48064787438 green on every job for
+`157be3c`. The first run on `dfc2a2f` had failed one E2E test (a race in
+the test's keyboard sequence, fixed in `157be3c`), and a lint failure had
+reached `main` in `f3ca249` (fixed in `368e04a`); `pnpm verify` and a
+CLAUDE.md rule now gate every push.
 
 M1 is delivered in two parts:
 
@@ -30,8 +36,9 @@ M1 is delivered in two parts:
 | Milestone | State | Notes |
 |---|---|---|
 | M1a Toolchain, scaffold, database, CI | Done | See "M1a results" below |
-| M1b Identity, HTTP layer, design system | Done locally | See "M1b results"; closes with green CI on `main` |
-| M2 Tenancy and authorization | Not started | |
+| M1b Identity, HTTP layer, design system | Done | See "M1b results"; CI green on `main` (run 48064787438) |
+| M2a Follow-ups, tenancy, authorization, audit, workspace shell | In progress | Part 1 done (see below) |
+| M2b Invitations | Not started | |
 | M3 Messaging and realtime delivery | Not started | |
 | M4 Collaborative documents | Not started | |
 | M5 Presence, typing and notifications | Not started | |
@@ -128,6 +135,15 @@ Known limits of M1b:
 - `web` now installs the shared shutdown handlers in its custom server; the
   container's behaviour on SIGTERM has not been re-measured since M1a.
 
+## M2a Part 1 — M1b review follow-ups (2026-12-08)
+
+| # | Follow-up | Result | Where |
+|---|---|---|---|
+| 1 | No session credential in any response body | The front door removes every `token` property at any depth; sessions are named by `sessions.id`; `revoke-session` takes `{ sessionId }` and the server resolves the credential after the ownership check (unknown and foreign IDs give the same 404). `session-tokens.spec.ts` walks every successful auth response for `token` keys and live credential values | `auth-routes.ts`, contracts, account page, API §3 |
+| 2 | Container smoke test in CI | The images job starts each image against migrated PostgreSQL and Redis and waits for readiness; the web image then passes sign-up, `GET /api/v1/me`, sign-out, header and Origin checks (`scripts/container-smoke.mjs`) | `.github/workflows/ci.yml`, ARCHITECTURE §13 |
+| 3 | `drizzle-kit` out of the web production tree | **Excluded** with the scoped pnpm overrides `better-auth>drizzle-kit: "-"` and `better-auth>vitest: "-"` (both were optional peers that pnpm linked because the workspace has them). `pnpm why --prod` finds no `drizzle-kit`, `esbuild`, `vitest`, `vite` or `tsx` for `@syncspace/web`; CI fails if any appears in the web image | `pnpm-workspace.yaml`, ARCHITECTURE §15.4 F-8 |
+| 4 | Type stripping recorded and enforced | ARCHITECTURE §15.5; `erasableSyntaxOnly` in `apps/web/tsconfig.json` plus an ESLint rule for `apps/web/server` (tested). One parameter property rewritten | `apps/web/tsconfig.json`, `eslint.config.mjs` |
+
 ## Decisions
 
 All fourteen default architecture decisions were confirmed and recorded as
@@ -217,22 +233,12 @@ None blocks M1 – M5.
 
 ## Next task
 
-**M2 — tenancy and authorization** (after CI is green on `main` for M1b).
+**M2a Part 2 — tenancy and authorization** (organizations, workspaces,
+membership, roles, the full policy matrix, `audit_log`, the workspace shell).
+Invitations are M2b.
 
-1. Migrations for `organizations`, `organization_members`, `workspaces`,
-   `workspace_members`, `invitations`, `invitation_channels` and
-   `audit_log`; the `audit_log` migration revokes `UPDATE` and `DELETE`
-   from `syncspace_app` (ROADMAP M2 criterion 9).
-2. The organization and workspace matrices in `@syncspace/authz` with the
-   exhaustive table-driven test.
-3. API §4.1–§4.4 endpoints (`GET /me` then returns real organizations and
-   workspaces), the cross-tenant negative test generator, and the audit hooks
-   deferred from M1b.
-4. Onboarding, workspace switcher, members and invitation screens on the
-   design system.
-
-Read first: `CLAUDE.md`, ROADMAP M2, PERMISSIONS, SCHEMA §4.5–§4.10,
-API §4.1–§4.4, ADR 0005 and 0013, DESIGN_SYSTEM.md.
+Read first: `CLAUDE.md`, ROADMAP M2, PERMISSIONS, SCHEMA §4.5–§4.8 and
+§4.20, API §4.1–§4.3, ADR 0005 and 0013, DESIGN_SYSTEM.md.
 
 Before starting: `docker compose -f infra/docker/compose.yaml up -d --wait`
 and `pnpm db:migrate`.
