@@ -140,11 +140,38 @@ jobs:
   images:
     name: Container image (${{ matrix.target }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        target: [web, realtime, worker]
+        include:
+          - { target: web, port: 3000, ready: /api/health/ready }
+          - { target: realtime, port: 4001, ready: /readyz }
+          - { target: worker, port: 4002, ready: /readyz }
+    # The container smoke test runs each image against real, migrated
+    # PostgreSQL and Redis, the same services the integration job uses.
+    services:
+      postgres:
+        image: postgres:18.1
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-only-superuser
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready --username postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      cache:
+        image: redis:8.4-alpine
+        ports:
+          - 127.0.0.1:6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -158,3 +185,38 @@ jobs:
           user="$(docker image inspect --format '{{.Config.User}}' "syncspace-${{ matrix.target }}:ci")"
           echo "configured user: ${user}"
           test -n "${user}" && test "${user}" != "root" && test "${user}" != "0"
+      - name: No build tooling in the deployed web tree
+        if: matrix.target == 'web'
+        run: |
+          packages="$(docker run --rm --entrypoint sh syncspace-web:ci -c 'ls node_modules/.pnpm')"
+          found="$(printf '%s\n' "${packages}" | grep -E '^(drizzle-kit|esbuild|@esbuild[+]|vitest|vite)@' || true)"
+          if [ -n "${found}" ]; then echo "unexpected packages in the web image:"; echo "${found}"; exit 1; fi
+          echo "no drizzle-kit, esbuild, vitest or vite in the web image"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Create database roles (same script as the Compose stack)
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker cp infra/docker/postgres/init-roles.sh "$POSTGRES_CONTAINER":/tmp/init-roles.sh
+          docker exec \
+            -e SYNCSPACE_OWNER_PASSWORD -e SYNCSPACE_APP_PASSWORD -e SYNCSPACE_OWNER_CREATEDB=true \
+            "$POSTGRES_CONTAINER" sh /tmp/init-roles.sh
+      - run: pnpm db:migrate
+      - name: Start the container
+        run: >-
+          docker run --detach --name smoke --network host
+          --env DATABASE_URL --env REDIS_URL --env APP_ENV --env AUTH_SECRET
+          --env APP_ORIGIN --env LOG_LEVEL=info
+          "syncspace-${{ matrix.target }}:ci"
+      - name: Readiness
+        run: node scripts/container-smoke.mjs ready "http://127.0.0.1:${{ matrix.port }}${{ matrix.ready }}"
+      - name: Sign-up, /api/v1/me and sign-out against the container
+        if: matrix.target == 'web'
+        run: node scripts/container-smoke.mjs web "${{ env.APP_ORIGIN }}"
+      - name: Container log
+        if: always()
+        run: docker logs smoke 2>&1 | tail -n 200 || true
