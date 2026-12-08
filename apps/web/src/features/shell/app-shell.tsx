@@ -24,7 +24,7 @@ export interface ShellUser {
   image: string | null;
 }
 
-function AccountMenu({ user }: { user: ShellUser }) {
+export function AccountMenu({ user }: { user: ShellUser }) {
   const router = useRouter();
   const toast = useToast();
 
@@ -48,7 +48,9 @@ function AccountMenu({ user }: { user: ShellUser }) {
         <Button variant="ghost" size="md" className="gap-2 px-1.5">
           <Avatar name={user.name} src={user.image} size="sm" decorative />
           {/* The name is the button's accessible name; visible from the sm breakpoint. */}
-          <span className="sr-only max-w-40 truncate sm:not-sr-only">{user.name}</span>
+          <span className="sr-only max-w-40 truncate sm:not-sr-only sm:whitespace-nowrap">
+            {user.name}
+          </span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent>

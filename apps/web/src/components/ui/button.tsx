@@ -6,7 +6,7 @@ import { cn } from "./cn";
 import { Spinner } from "./feedback";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
-export type ButtonSize = "sm" | "md" | "lg";
+export type ButtonSize = "sm" | "md" | "lg" | "icon";
 
 const VARIANTS: Record<ButtonVariant, string> = {
   primary: "bg-ink text-ink-inverse border-ink hover:opacity-90",
@@ -19,6 +19,8 @@ const SIZES: Record<ButtonSize, string> = {
   sm: "h-7 px-2.5 text-sm gap-1.5",
   md: "h-8 px-3 text-base gap-2",
   lg: "h-10 px-4 text-md gap-2",
+  /** Square, for an icon with an aria-label. */
+  icon: "size-7 text-sm",
 };
 
 export function buttonClasses(variant: ButtonVariant = "secondary", size: ButtonSize = "md") {

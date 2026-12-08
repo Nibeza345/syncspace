@@ -1,10 +1,19 @@
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { newPassword, uniqueEmail, uniqueIp } from "./support/clients";
+import {
+  apiClient,
+  newPassword,
+  signUp,
+  uniqueEmail,
+  uniqueIp,
+  uniqueSlug,
+} from "./support/clients";
+import { seedMember } from "./support/db";
 import { MAIN_URL } from "./support/server";
 
 /**
- * The six reference screenshots in docs/design/screenshots/. Opt-in, because
+ * The reference screenshots in docs/design/screenshots/ (showcase, sign-in,
+ * account, workspace shell, members; light and dark). Opt-in, because
  * they write into the repository: `pnpm --filter @syncspace/web screenshots`.
  */
 const OUT_DIR = fileURLToPath(new URL("../../../docs/design/screenshots/", import.meta.url));
@@ -47,6 +56,35 @@ for (const theme of ["light", "dark"] as const) {
     await page.goto("/settings/account");
     await expect(page.getByRole("list", { name: "Signed-in sessions" })).toBeVisible();
     await shot("account");
+
+    // A workspace with a few seeded people (invitations arrive in M2b).
+    const organization = await context.request.post("/api/v1/organizations", {
+      headers: { Origin: MAIN_URL },
+      data: { name: "Northwind", slug: uniqueSlug("northwind"), workspaceName: "Design" },
+    });
+    expect(organization.status()).toBe(201);
+    const { data } = await organization.json();
+    const people: [string, "admin" | "member" | "guest"][] = [
+      ["Ade Okafor", "admin"],
+      ["Lin Park", "member"],
+      ["Sam Rivera", "guest"],
+    ];
+    for (const [name, role] of people) {
+      const client = await apiClient();
+      const response = await signUp(client, {
+        name,
+        email: uniqueEmail("person"),
+        password: newPassword(),
+      });
+      const { user } = (await response.json()) as { user: { id: string } };
+      await seedMember(data.organization.id, data.workspace.id, user.id, role);
+    }
+    await page.goto(`/w/${data.workspace.id}`);
+    await expect(page.getByRole("heading", { level: 1, name: "Design" })).toBeVisible();
+    await shot("workspace-shell");
+    await page.goto(`/w/${data.workspace.id}/members`);
+    await expect(page.getByRole("list", { name: "Members" }).getByRole("listitem")).toHaveCount(4);
+    await shot("members");
     await context.close();
   });
 }

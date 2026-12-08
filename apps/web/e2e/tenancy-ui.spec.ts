@@ -1,0 +1,351 @@
+import AxeBuilder from "@axe-core/playwright";
+import { type BrowserContext, expect, type Page, test } from "@playwright/test";
+import {
+  browserContext,
+  newAccount,
+  type Account,
+  signedInUser,
+  uniqueIp,
+  uniqueSlug,
+} from "./support/clients";
+import { seedMember } from "./support/db";
+import { MAIN_URL } from "./support/server";
+
+const ORIGIN = { headers: { Origin: MAIN_URL } };
+
+async function signUpIn(context: BrowserContext, account: Account): Promise<string> {
+  const response = await context.request.post("/api/auth/sign-up/email", {
+    ...ORIGIN,
+    data: account,
+  });
+  expect(response.status()).toBe(200);
+  return ((await response.json()) as { user: { id: string } }).user.id;
+}
+
+async function createOrgIn(context: BrowserContext, name = "Northwind", workspaceName = "Design") {
+  const response = await context.request.post("/api/v1/organizations", {
+    ...ORIGIN,
+    data: { name, slug: uniqueSlug(), workspaceName },
+  });
+  expect(response.status()).toBe(201);
+  const { data } = await response.json();
+  return {
+    organizationId: data.organization.id as string,
+    workspaceId: data.workspace.id as string,
+  };
+}
+
+/** Presses Tab until `target` has focus: proves it is reachable by keyboard. */
+async function tabTo(page: Page, target: ReturnType<Page["locator"]>, maxPresses = 40) {
+  for (let press = 0; press < maxPresses; press += 1) {
+    await page.keyboard.press("Tab");
+    if (await target.evaluate((element) => element === document.activeElement)) return;
+  }
+  throw new Error("element not reachable with Tab");
+}
+
+async function seriousViolations(page: Page) {
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  return results.violations
+    .filter((v) => v.impact === "serious" || v.impact === "critical")
+    .map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
+}
+
+test.describe("onboarding and the workspace shell", () => {
+  test("sign up, create an organization, land in the shell and switch workspaces, keyboard only", async ({
+    browser,
+  }) => {
+    const context = await browserContext(browser);
+    const page = await context.newPage();
+    await signUpIn(context, newAccount("onboard"));
+
+    await page.goto("/home");
+    await expect(
+      page.getByRole("heading", { name: "You are not in a workspace yet" }),
+    ).toBeVisible();
+    await tabTo(page, page.getByRole("link", { name: "Create an organization" }));
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/onboarding$/);
+
+    await tabTo(page, page.getByLabel("Organization name"));
+    await page.keyboard.type(`Keyboard Org ${uniqueSlug("k")}`);
+    await expect(page.getByRole("status").filter({ hasText: "Available." })).toBeVisible();
+    await tabTo(page, page.getByLabel("First workspace"));
+    await page.keyboard.press("Control+A");
+    await page.keyboard.type("Alpha");
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/w\/[0-9a-f-]{36}$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Alpha" })).toBeVisible();
+    const alphaUrl = page.url();
+
+    // A second workspace in the same organization.
+    const me = await (await context.request.get("/api/v1/me")).json();
+    const organizationId = me.data.organizations[0].id as string;
+    const created = await context.request.post(
+      `/api/v1/organizations/${organizationId}/workspaces`,
+      {
+        ...ORIGIN,
+        data: { name: "Beta", slug: "beta" },
+      },
+    );
+    expect(created.status()).toBe(201);
+    const betaId = (await created.json()).data.id as string;
+    await page.reload();
+
+    // Switch with the keyboard: open the switcher, arrow to Beta, Enter.
+    const switcher = page.getByRole("button", { name: /Switch workspace/ });
+    await tabTo(page, switcher);
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("menu")).toBeVisible();
+    const beta = page.getByRole("menuitem", { name: "Beta" });
+    for (
+      let i = 0;
+      i < 6 && !(await beta.evaluate((el) => el === document.activeElement));
+      i += 1
+    ) {
+      await page.keyboard.press("ArrowDown");
+    }
+    await expect(beta).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`/w/${betaId}$`));
+    await expect(page.getByRole("heading", { level: 1, name: "Beta" })).toBeVisible();
+
+    // The last workspace is remembered.
+    await expect
+      .poll(
+        async () =>
+          (await context.cookies()).find((c) => c.name === "syncspace-last-workspace")?.value,
+      )
+      .toBe(betaId);
+    await page.goto("/home");
+    await expect(page).toHaveURL(new RegExp(`/w/${betaId}$`));
+    await page.goto(alphaUrl);
+    // The shell records the workspace once it has hydrated.
+    const alphaId = alphaUrl.split("/").at(-1);
+    await expect
+      .poll(
+        async () =>
+          (await context.cookies()).find((c) => c.name === "syncspace-last-workspace")?.value,
+      )
+      .toBe(alphaId);
+    await page.goto("/home");
+    await expect(page).toHaveURL(alphaUrl);
+    await context.close();
+  });
+
+  test("works from 360 px: the sidebar becomes a drawer", async ({ browser }) => {
+    const context = await browser.newContext({
+      baseURL: MAIN_URL,
+      viewport: { width: 360, height: 740 },
+      extraHTTPHeaders: { "X-Forwarded-For": uniqueIp() },
+    });
+    await signUpIn(context, newAccount("narrow"));
+    const { workspaceId } = await createOrgIn(context);
+    const page = await context.newPage();
+    for (const path of [
+      `/w/${workspaceId}`,
+      `/w/${workspaceId}/members`,
+      `/w/${workspaceId}/settings`,
+    ]) {
+      await page.goto(path);
+      await expect(page.locator("h1")).toBeVisible();
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow, path).toBeLessThanOrEqual(0);
+    }
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    const drawer = page.getByRole("dialog", { name: "Navigation" });
+    await expect(drawer).toBeVisible();
+    await drawer.getByRole("link", { name: "Members" }).click();
+    await expect(page).toHaveURL(/\/members$/);
+    await expect(drawer).toBeHidden();
+    await context.close();
+  });
+});
+
+test.describe("members", () => {
+  test("an owner promotes a seeded member to admin; the admin sees no controls on owners and the API refuses", async ({
+    browser,
+  }) => {
+    const ownerContext = await browserContext(browser);
+    const ownerAccount = { ...newAccount("owner"), name: "Olive Owner" };
+    const ownerId = await signUpIn(ownerContext, ownerAccount);
+    const { organizationId, workspaceId } = await createOrgIn(ownerContext);
+    const member = await signedInUser("member");
+    await seedMember(organizationId, workspaceId, member.userId, "member");
+    const memberName = member.account.name;
+
+    const page = await ownerContext.newPage();
+    await page.goto(`/w/${workspaceId}/members`);
+    const list = page.getByRole("list", { name: "Members" });
+    await expect(list.getByRole("listitem")).toHaveCount(2);
+    await page.getByRole("button", { name: `Actions for ${memberName}` }).click();
+    await page.getByRole("menuitem", { name: "Change role…" }).click();
+    const dialog = page.getByRole("dialog", { name: `Change ${memberName}'s role` });
+    await dialog.getByRole("radio", { name: /^Admin/ }).check();
+    await dialog.getByRole("button", { name: "Change role" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText(`${memberName} is now admin`, { exact: true })).toBeVisible();
+    await expect(list.getByRole("listitem").filter({ hasText: memberName })).toContainText("Admin");
+
+    // The new admin: no actions on the owner; the server refuses anyway.
+    const adminContext = await browserContext(browser);
+    await adminContext.request.post("/api/auth/sign-in/email", {
+      ...ORIGIN,
+      data: { email: member.account.email, password: member.account.password },
+    });
+    const adminPage = await adminContext.newPage();
+    await adminPage.goto(`/w/${workspaceId}/members`);
+    await expect(
+      adminPage.getByRole("list", { name: "Members" }).getByRole("listitem"),
+    ).toHaveCount(2);
+    await expect(adminPage.getByRole("button", { name: "Actions for Olive Owner" })).toHaveCount(0);
+    await expect(adminPage.getByRole("link", { name: "Workspace settings" })).toHaveCount(0);
+    await expect(adminPage.getByRole("link", { name: "Audit log" })).toBeVisible();
+    const refused = await adminContext.request.patch(
+      `/api/v1/workspaces/${workspaceId}/members/${ownerId}`,
+      { ...ORIGIN, data: { role: "member" } },
+    );
+    expect(refused.status()).toBe(403);
+    await Promise.all([ownerContext.close(), adminContext.close()]);
+  });
+
+  test("a removed member's open page shows not found on the next navigation", async ({
+    browser,
+  }) => {
+    const ownerContext = await browserContext(browser);
+    await signUpIn(ownerContext, newAccount("rm-owner"));
+    const { organizationId, workspaceId } = await createOrgIn(ownerContext);
+    const memberContext = await browserContext(browser);
+    const memberId = await signUpIn(memberContext, newAccount("rm-member"));
+    await seedMember(organizationId, workspaceId, memberId, "member");
+    const memberPage = await memberContext.newPage();
+    await memberPage.goto(`/w/${workspaceId}/members`);
+    await expect(memberPage.getByRole("heading", { name: "Members" })).toBeVisible();
+
+    const removed = await ownerContext.request.delete(
+      `/api/v1/workspaces/${workspaceId}/members/${memberId}`,
+      ORIGIN,
+    );
+    expect(removed.status()).toBe(204);
+    const response = await memberPage.goto(`/w/${workspaceId}`);
+    expect(response?.status()).toBe(404);
+    await Promise.all([ownerContext.close(), memberContext.close()]);
+  });
+});
+
+test.describe("settings and claim", () => {
+  test("an owner renames the workspace and deletes it with a typed confirmation", async ({
+    browser,
+  }) => {
+    const context = await browserContext(browser);
+    await signUpIn(context, newAccount("settings"));
+    const { workspaceId } = await createOrgIn(context, "Acme", "Old Name");
+    const page = await context.newPage();
+    await page.goto(`/w/${workspaceId}/settings`);
+    await page.getByLabel("Workspace name").fill("New Name");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByText("Settings saved", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Switch workspace/ })).toContainText("New Name");
+
+    await page.getByRole("button", { name: "Delete workspace…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Delete New Name?" });
+    const confirm = dialog.getByRole("button", { name: "Delete" });
+    await expect(confirm).toBeDisabled();
+    await dialog.getByLabel("Type “New Name” to confirm").fill("New Name");
+    await confirm.click();
+    await expect(page).toHaveURL(/\/home$/);
+    expect((await context.request.get(`/api/v1/workspaces/${workspaceId}`)).status()).toBe(404);
+    await context.close();
+  });
+
+  test("an organization owner claims a workspace they had not joined; the audit log shows it", async ({
+    browser,
+  }) => {
+    const context = await browserContext(browser);
+    await signUpIn(context, newAccount("claim"));
+    const { organizationId } = await createOrgIn(context, "Claimco", "Main");
+    // A workspace owned by someone else.
+    const other = await signedInUser("other-owner");
+    const created = await context.request.post(
+      `/api/v1/organizations/${organizationId}/workspaces`,
+      {
+        ...ORIGIN,
+        data: { name: "Hidden", slug: "hidden" },
+      },
+    );
+    const hiddenId = (await created.json()).data.id as string;
+    await seedMember(organizationId, hiddenId, other.userId, "owner");
+    expect(
+      (await context.request.post(`/api/v1/workspaces/${hiddenId}/leave`, ORIGIN)).status(),
+    ).toBe(204);
+    expect((await context.request.get(`/api/v1/workspaces/${hiddenId}`)).status()).toBe(404);
+
+    const page = await context.newPage();
+    await page.goto(`/o/${organizationId}/settings`);
+    const row = page
+      .getByRole("list", { name: "Workspaces" })
+      .getByRole("listitem")
+      .filter({ hasText: "Hidden" });
+    await expect(row).toContainText("Not joined");
+    await row.getByRole("button", { name: "Claim ownership…" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Claim ownership" }).click();
+    await expect(row).toContainText("Owner");
+    await row.getByRole("link", { name: "Open" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Hidden" })).toBeVisible();
+    await page.goto(`/w/${hiddenId}/audit`);
+    await expect(page.getByRole("list", { name: "Audit entries" })).toContainText(
+      "You claimed ownership of the workspace",
+    );
+    await context.close();
+  });
+});
+
+test.describe("accessibility of the tenancy screens", () => {
+  for (const theme of ["light", "dark"] as const) {
+    test(`onboarding, shell, members, settings, audit and organization settings: no serious violations (${theme})`, async ({
+      browser,
+    }) => {
+      const context = await browser.newContext({
+        baseURL: MAIN_URL,
+        colorScheme: theme,
+        extraHTTPHeaders: { "X-Forwarded-For": uniqueIp() },
+      });
+      await signUpIn(context, newAccount(`axe-tenancy-${theme}`));
+      const page = await context.newPage();
+      await page.goto("/onboarding");
+      await expect(page.locator("h1")).toBeVisible();
+      expect(await seriousViolations(page), `/onboarding (${theme})`).toEqual([]);
+
+      const { organizationId, workspaceId } = await createOrgIn(context);
+      const member = await signedInUser(`axe-member-${theme}`);
+      await seedMember(organizationId, workspaceId, member.userId, "member");
+      for (const path of [
+        `/w/${workspaceId}`,
+        `/w/${workspaceId}/members`,
+        `/w/${workspaceId}/settings`,
+        `/w/${workspaceId}/audit`,
+        `/o/${organizationId}/settings`,
+      ]) {
+        await page.goto(path);
+        await expect(page.locator("h1")).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        expect(await seriousViolations(page), `${path} (${theme})`).toEqual([]);
+      }
+      // With the role dialog and the switcher open.
+      await page.goto(`/w/${workspaceId}/members`);
+      await page.getByRole("button", { name: `Actions for ${member.account.name}` }).click();
+      await page.getByRole("menuitem", { name: "Change role…" }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+      expect(await seriousViolations(page), `role dialog (${theme})`).toEqual([]);
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: /Switch workspace/ }).click();
+      await expect(page.getByRole("menu")).toBeVisible();
+      expect(await seriousViolations(page), `switcher (${theme})`).toEqual([]);
+      await context.close();
+    });
+  }
+});
