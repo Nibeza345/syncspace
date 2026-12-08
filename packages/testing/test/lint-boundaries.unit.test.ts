@@ -77,6 +77,42 @@ describe("import boundaries (ARCHITECTURE §5)", { timeout: 60_000 }, () => {
     ).toEqual([]);
   });
 
+  it("only @syncspace/authz compares roles", async () => {
+    const bad = [
+      [
+        "apps/web/src/features/members/row.tsx",
+        'export const x = (m: { role: string }) => m.role === "owner";\n',
+      ],
+      ["packages/core/src/tenancy/x.ts", 'export const x = (role: string) => "admin" !== role;\n'],
+      [
+        "apps/web/src/app/(app)/w/page.tsx",
+        "export const x = (a: { role: string }, b: { role: string }) => a.role === b.role;\n",
+      ],
+      [
+        "packages/core/src/y.ts",
+        "export function f(m: { role: string }) {\n  switch (m.role) {\n    default:\n      return 1;\n  }\n}\n",
+      ],
+    ] as const;
+    for (const [path, code] of bad) {
+      expect((await violations(path, code)).join("\n"), path).toMatch(
+        /syncspace\/no-role-comparison/,
+      );
+    }
+    // Inside the policy module, and null checks elsewhere, are fine.
+    expect(
+      await violations(
+        "packages/authz/src/rules.ts",
+        'export const x = (role: string) => role === "owner";\n',
+      ),
+    ).toEqual([]);
+    expect(
+      await violations(
+        "packages/core/src/z.ts",
+        "export const x = (m: { role: string | null }) => m.role !== null;\n",
+      ),
+    ).toEqual([]);
+  });
+
   it("the type-stripped web server uses only erasable syntax", async () => {
     const cases = [
       "export enum Mode {\n  A,\n}\n",

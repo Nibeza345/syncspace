@@ -162,6 +162,51 @@ const syncspacePlugin = {
         };
       },
     },
+    // Only @syncspace/authz turns roles into decisions (ADR 0005,
+    // PERMISSIONS §1). Elsewhere, comparing a role to a role name, or a
+    // `.role` value to anything but null, is reported. Data access may still
+    // filter by role through query builders (they are calls, not comparisons).
+    "no-role-comparison": {
+      meta: {
+        type: "problem",
+        schema: [],
+        messages: {
+          forbidden:
+            "Do not compare roles outside @syncspace/authz; ask the policy (can/check*, permissions, actions).",
+        },
+      },
+      create(context) {
+        const ROLE_NAMES = new Set(["owner", "admin", "member", "guest"]);
+        const ROLE_PROPERTIES = new Set(["role", "actorRole", "workspaceRole", "orgRole"]);
+        const isRoleName = (node) =>
+          (node.type === "Literal" && ROLE_NAMES.has(node.value)) ||
+          (node.type === "TemplateLiteral" &&
+            node.expressions.length === 0 &&
+            ROLE_NAMES.has(node.quasis[0]?.value.cooked));
+        const isRoleProperty = (node) =>
+          node.type === "MemberExpression" &&
+          !node.computed &&
+          node.property.type === "Identifier" &&
+          ROLE_PROPERTIES.has(node.property.name);
+        const isNullish = (node) =>
+          (node.type === "Literal" && node.value === null) ||
+          (node.type === "Identifier" && node.name === "undefined");
+        return {
+          BinaryExpression(node) {
+            if (!["===", "!==", "==", "!="].includes(node.operator)) return;
+            const sides = [node.left, node.right];
+            const roleName = sides.some(isRoleName);
+            const roleProperty = sides.some(isRoleProperty) && !sides.some(isNullish);
+            if (roleName || roleProperty) context.report({ node, messageId: "forbidden" });
+          },
+          SwitchStatement(node) {
+            if (isRoleProperty(node.discriminant)) {
+              context.report({ node, messageId: "forbidden" });
+            }
+          },
+        };
+      },
+    },
     // A relative import may not leave its own workspace package, which would
     // bypass the name-based rules above.
     "workspace-relative-imports": {
@@ -224,6 +269,12 @@ export default tseslint.config(
     files: ["apps/web/src/**/*.{ts,tsx}"],
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
     rules: { "syncspace/client-imports": "error" },
+  },
+  // Role comparisons belong to the policy module (ROADMAP M2 risk table).
+  {
+    files: ["apps/*/src/**/*.{ts,tsx}", "apps/*/server/**/*.ts", "packages/*/src/**/*.{ts,tsx}"],
+    ignores: ["packages/authz/**"],
+    rules: { "syncspace/no-role-comparison": "error" },
   },
   // Authenticated pages are rendered per request and never cached
   // (ARCHITECTURE §10): no "use cache" directive of any kind under (app)/.
