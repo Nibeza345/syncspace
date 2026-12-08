@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Approved design for MVP (M1–M5, MR) |
-| Version | 1.3 (2026-12-08) — M2a: container smoke test, web tree without build tooling, type-stripping rules (§15.5) |
+| Version | 1.4 (2026-12-08) — M2a: tenancy routes; container smoke test; type-stripping rules (§15.5) |
 | Related | [PRD](../product/PRD.md) · [ADR index](../adr/README.md) · [Schema](../database/SCHEMA.md) · [API](../api/API.md) · [Realtime protocol](../api/REALTIME_PROTOCOL.md) · [Threat model](../security/THREAT_MODEL.md) |
 
 ## 1. Summary
@@ -225,16 +225,22 @@ fail lint:
 | `notifications` | `notifications` | `notification.*` |
 | `audit` | `audit_log` | — |
 
+Implemented in M2a: `tenancy` (`packages/core/src/tenancy/`), whose
+changes write their `audit_log` entries in the same transaction through the
+audit helper; it publishes nothing until the realtime gateway exists (M3).
+All SQL lives in `packages/db` (`src/tenancy.ts`), all decisions in
+`packages/authz`.
+
 ## 6. Planned repository layout
 
 ```text
 syncspace/
 ├── apps/
 │   ├── web/                  Next.js 16 app
-│   │   ├── src/app/          routes: (marketing), (auth), (app)/w/[workspace]/..., api/v1/..., api/auth/[...all]
+│   │   ├── src/app/          routes: (auth), (app)/(account)/{home,onboarding,settings,o/[organizationId]}, (app)/w/[workspaceId]/..., (dev)/showcase, api/v1/..., api/auth/[...all]
 │   │   ├── src/components/   design system components (ui/), client providers
 │   │   ├── src/styles/       design tokens (tokens.css; the only file with colour values)
-│   │   ├── src/features/     UI by feature: auth, account, shell, showcase; later messaging, documents, members, notifications
+│   │   ├── src/features/     UI by feature: auth, account, shell, tenancy (onboarding, workspace shell, members, settings, audit), showcase; later messaging, documents, notifications
 │   │   ├── src/lib/          session helper, API client, realtime client, stores
 │   │   ├── server/           custom HTTP server: client IP, request ID, CSP nonce, headers
 │   │   └── e2e/              Playwright tests (support/: test database and server harness)

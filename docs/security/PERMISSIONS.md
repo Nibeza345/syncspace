@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR) |
-| Version | 1.3 (2026-12-07) — self-service permissions implemented (M1b) |
+| Version | 1.4 (2026-12-08) — M2a: organization and workspace matrices implemented |
 | Related | [ADR 0005](../adr/0005-authorization-policy-module.md) · [API](../api/API.md) · [Threat model](THREAT_MODEL.md) · [Schema](../database/SCHEMA.md) |
 
 ## 1. Model
@@ -60,10 +60,10 @@ does not imply reading private content.
 | `org.delete` | ✅ | ❌ | Soft delete; revokes all live connections |
 | `org.member.list` | ✅ | ❌ | |
 | `org.member.update` | ✅ | ❌ | Promote or demote; last owner protected |
-| `org.member.remove` | ✅ | ❌ | Also removes all workspace memberships. Last owner protected |
+| `org.member.remove` | ✅ | ❌ | Also removes all workspace memberships. Last owner protected, for the organization and for each workspace the person alone owns (`409 LAST_OWNER`) |
 | `org.workspace.list` | ✅ all | ✅ own only | Members see only workspaces they belong to |
 | `org.workspace.create` | ✅ | ❌ | Creator becomes workspace owner |
-| `org.workspace.claim` | ✅ | ❌ | Become owner of any workspace in the organization; audited (FR-021) |
+| `org.workspace.claim` | ✅ | ❌ | Become owner of any workspace in the organization; audited (FR-021). Decided against the workspace: an organization member who is not in the workspace gets `404`, one who is gets `403` |
 | `org.audit.read` | ✅ | ❌ | Organization-level entries only |
 
 ## 4. Workspace matrix
@@ -78,9 +78,9 @@ Legend: ✅ allowed · ❌ denied · ◐ allowed only under the stated condition
 | `workspace.update` | ✅ | ❌ | ❌ | ❌ | |
 | `workspace.delete` | ✅ | ❌ | ❌ | ❌ | |
 | `workspace.leave` | ◐ | ✅ | ✅ | ✅ | An owner may leave only if another owner exists |
-| `member.list` | ✅ | ✅ | ✅ | ◐ | Guests see only people who share a conversation or document with them. Email addresses are returned to owners and admins only |
+| `member.list` | ✅ | ✅ | ✅ | ◐ | Guests see only people who share a conversation or document with them (until conversations and documents exist, M3 and M4, that is the guest alone). Email addresses are returned to owners and admins only |
 | `member.role.update` | ✅ | ◐ | ❌ | ❌ | Rules in §5 |
-| `member.remove` | ✅ | ◐ | ❌ | ❌ | Admin: targets with role member or guest only. Last owner protected |
+| `member.remove` | ✅ | ◐ | ❌ | ❌ | Admin: targets with role member or guest only. Last owner protected. Nobody removes themselves: that is `workspace.leave` |
 | `invitation.create` | ✅ | ✅ | ❌ | ❌ | Invitation role is member or guest only |
 | `invitation.list` | ✅ | ✅ | ❌ | ❌ | |
 | `invitation.revoke` | ✅ | ✅ | ❌ | ❌ | |
@@ -227,4 +227,13 @@ The matrix in this file is mirrored as a data table in
 `packages/authz/test/matrix.test.ts`: every permission × role × condition
 combination is one generated test case, so a permission cannot be added to the
 code without a row here, and coverage of the policy table is measured
-(NFR-017).
+(NFR-017). Since M2a it covers §3, §4.1, §4.4 and §5 in 216 generated cases
+(every permission × every role and outsiders × the conditions above), and a
+coverage test fails when the code and the table name different permissions.
+The conversation and document permissions of §4.2 and §4.3 join it in M3 and
+M4.
+
+A lint rule (`syncspace/no-role-comparison`) reports any comparison of role
+values outside `packages/authz`. Clients receive what the caller may do
+(`permissions` on organizations and workspaces, `actions` on members),
+computed by the policy, so the interface never compares roles either.

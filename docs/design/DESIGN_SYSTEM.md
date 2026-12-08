@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Foundation (M1b) |
-| Version | 1.0 (2026-12-07) |
+| Version | 1.1 (2026-12-08) — M2a: workspace shell, tenancy screens, icon button |
 | Related | [ADR 0015](../adr/0015-radix-ui-primitives.md) · [Architecture](../architecture/ARCHITECTURE.md) · [Roadmap M1](../ROADMAP.md) |
 | Code | `apps/web/src/styles/tokens.css`, `apps/web/src/app/globals.css`, `apps/web/src/components/ui/` |
 | Showcase | `/showcase` (development and test only; `404` when `APP_ENV=production`) |
@@ -144,7 +144,7 @@ they import only React, Radix UI, Next.js and `@syncspace/contracts`
 
 | Component | File | Behaviour and keyboard | States |
 |---|---|---|---|
-| Button | `button.tsx` | Native `<button>`, `type="button"` unless set; `asChild` renders a link with button styles (Radix Slot). Enter and Space activate. | `primary` (ink fill), `secondary` (bordered), `ghost`, `danger`; sizes `sm` 28 px, `md` 32 px, `lg` 40 px; `disabled`; `loading` shows a spinner, disables the button and sets `aria-busy` |
+| Button | `button.tsx` | Native `<button>`, `type="button"` unless set; `asChild` renders a link with button styles (Radix Slot). Enter and Space activate. | `primary` (ink fill), `secondary` (bordered), `ghost`, `danger`; sizes `sm` 28 px, `md` 32 px, `lg` 40 px, `icon` 28 × 28 px (needs an `aria-label`); `disabled`; `loading` shows a spinner, disables the button and sets `aria-busy` |
 | Link | `link.tsx` | Next.js link, always underlined so it does not rely on colour | Hover strengthens the underline |
 | Input | `form.tsx` | Native input with a `border-strong` boundary | `aria-invalid` (danger border), `disabled`, `readOnly` (sunken) |
 | Label | `form.tsx` | Radix Label; clicking focuses the control | — |
@@ -181,31 +181,54 @@ they import only React, Radix UI, Next.js and `@syncspace/contracts`
 - Screens work from **360 px** wide without horizontal scrolling (asserted
   for sign-in, sign-up and the showcase). Content width is at most 1024 px
   (`max-w-5xl`); forms at most 448 px.
-- The app shell is a 48 px top bar (wordmark, theme toggle, account menu)
-  over the page. On narrow screens the account button shows the avatar only;
-  the name remains its accessible name.
+- Outside a workspace (home, onboarding, account and organization
+  settings) the shell is a 48 px top bar (wordmark, theme toggle, account
+  menu) over the page. On narrow screens the account button shows the avatar
+  only; the name remains its accessible name.
+- Inside a workspace (`/w/{workspaceId}/…`) a 256 px sidebar holds the
+  workspace switcher (organization and workspace names; a menu of every
+  workspace the user belongs to, grouped by organization), the page links,
+  placeholders for channels and documents, the account menu and the theme
+  toggle. Below the `md` breakpoint (768 px) the sidebar becomes a drawer
+  (Radix Dialog) opened from a top bar; it closes on navigation. Asserted at
+  360 px for the overview, members and settings pages.
+- Controls appear only where the policy allows them: the API returns
+  `permissions` and per-member `actions` (API.md §2), and the interface
+  never compares roles (lint rule `syncspace/no-role-comparison`).
+- Role badges are neutral: the signal colour is for live state only, and
+  nothing in M2a is live.
 
-## 7. Screens (M1b)
+## 7. Screens (M1b, M2a)
 
 | Route | Content | States |
 |---|---|---|
 | `/` | Landing: headline, sign-up and sign-in links; a signed-in visitor is redirected to `/home` | — |
 | `/sign-up`, `/sign-in` | One form each | Submitting (button spinner), field errors next to fields, a form error summary (wrong credentials, rate limited, network), redirect to `/home` on success |
-| `/home` | App shell with the empty state "You are not in a workspace yet" | — |
+| `/home` | Redirects to the last workspace used (cookie `syncspace-last-workspace`, re-checked against the memberships), else the first; with none, the empty state "You are not in a workspace yet" with "Create an organization" | — |
+| `/onboarding` | Organization name, address (slug) with live availability feedback (debounced, announced in a polite live region), first workspace name; lands in the new workspace | Checking, available, taken or reserved; field errors |
+| `/w/{id}` | Workspace overview: empty states for channels and documents, link to members | — |
+| `/w/{id}/members` | Members with role badges; "Change role…" (dialog listing the roles the policy offers) and "Remove…" (confirmation) per member where allowed; "Leave workspace" | Loading skeletons, error with retry, toasts, "Load more" |
+| `/w/{id}/settings` | Owners: rename (name, address) and delete with typed confirmation; others see why they cannot | Field errors, toasts |
+| `/w/{id}/audit` | Owners and admins: the audit log, newest first, people named from the member list | Loading, empty, "Load older entries" |
+| `/o/{id}/settings` | Organization owners: rename and delete, members (role and removal), workspaces (open, claim ownership of one not joined, create), organization audit log. Members see the workspaces they belong to | Loading, toasts, confirmations |
 | `/settings/account` | Profile (name; email read-only), change password, sessions with sign-out per session and "Sign out all other sessions" | Loading skeletons, error with retry, success toasts, a confirmation dialog before signing a session out |
 
-Signed-out visitors are redirected from app routes to `/sign-in`.
+Signed-out visitors are redirected from app routes to `/sign-in`. A
+workspace or organization the caller cannot see renders the 404 page, the
+same as an unknown ID.
 
 ## 8. Screenshots
 
 Refreshed with `pnpm --filter @syncspace/web screenshots` (needs a build and
-the Compose services), which writes six images:
+the Compose services), which writes ten images:
 
 | Screen | Light | Dark |
 |---|---|---|
 | Showcase | [showcase-light.png](screenshots/showcase-light.png) | [showcase-dark.png](screenshots/showcase-dark.png) |
 | Sign in | [sign-in-light.png](screenshots/sign-in-light.png) | [sign-in-dark.png](screenshots/sign-in-dark.png) |
 | Account settings | [account-light.png](screenshots/account-light.png) | [account-dark.png](screenshots/account-dark.png) |
+| Workspace shell | [workspace-shell-light.png](screenshots/workspace-shell-light.png) | [workspace-shell-dark.png](screenshots/workspace-shell-dark.png) |
+| Members | [members-light.png](screenshots/members-light.png) | [members-dark.png](screenshots/members-dark.png) |
 
 ## 9. Verification
 
@@ -216,4 +239,5 @@ the Compose services), which writes six images:
 | System preference, persistent override, no flash (criterion 14) | `ui.spec.ts` › "follows the system preference until overridden, and the override persists without a flash" |
 | Keyboard operation and visible focus (criterion 15) | `ui.spec.ts` › "every showcase control is reachable, shows a focus ring and works from the keyboard", "sign up, open the account menu and sign out without a pointer" |
 | axe, zero serious or critical violations, both themes (criterion 15) | `ui.spec.ts` › "sign-in, sign-up, account and showcase have no serious violations (light)" and "(dark)", including an open dialog and menu and `/home` |
+| Tenancy screens: axe in both themes, keyboard-only onboarding and switching, 360 px drawer (M2a) | `tenancy-ui.spec.ts` › "onboarding, shell, members, settings, audit and organization settings: no serious violations (light)" and "(dark)" (with the role dialog and the switcher open), "sign up, create an organization, land in the shell and switch workspaces, keyboard only", "works from 360 px: the sidebar becomes a drawer" |
 | 360 px | `ui.spec.ts` › "works from 360 px wide without horizontal scrolling" |

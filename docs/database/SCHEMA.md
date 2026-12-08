@@ -32,6 +32,14 @@
   configured with plural table names, snake_case columns and UUIDv7 IDs.
   SyncSpace reads them but writes them only through Better Auth, except
   `users.name`.
+- **Workspace filter**: every query on a tenant-owned table includes
+  `workspace_id` in its predicate. The only reads that span workspaces are
+  user-scoped by design: "my workspaces" (`workspace_members_user_idx`) and
+  the memberships removed with an organization member, each of which is
+  then deleted with its own `workspace_id` filter
+  (`packages/db/src/tenancy.ts`).
+- **Soft-deleted parents** are invisible: every read path joins the live
+  workspace and its live organization (`deleted_at IS NULL` on both).
 - **Roles**: the application connects as `syncspace_app` (DML only, no DDL; on
   `audit_log` only `INSERT` and `SELECT`). Migrations and purge jobs run as
   `syncspace_owner`.

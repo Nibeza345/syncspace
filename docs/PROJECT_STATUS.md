@@ -1,12 +1,13 @@
 # SyncSpace — Project Status
 
-_Last updated: 2026-12-08 (M1 accepted; M2a Part 1 done, Part 2 in progress)_
+_Last updated: 2026-12-08 (M2a implemented; closes with green CI on `main`)_
 
 ## Current phase
 
 **M2a — M1b follow-ups, tenancy, authorization, audit, workspace shell:
-in progress.** Part 1 (the M1b review follow-ups) is done; Part 2 (tenancy
-and authorization) is next. Invitations follow in M2b.
+implemented.** Part 1 (the M1b review follow-ups) and Part 2 (tenancy and
+authorization) are done; M2a closes when CI is green on `main` for the
+final commit. Next: M2b (invitations).
 
 M1 was accepted on 2026-12-08 with CI run 48064787438 green on every job for
 `157be3c`. The first run on `dfc2a2f` had failed one E2E test (a race in
@@ -37,7 +38,7 @@ M1 is delivered in two parts:
 |---|---|---|
 | M1a Toolchain, scaffold, database, CI | Done | See "M1a results" below |
 | M1b Identity, HTTP layer, design system | Done | See "M1b results"; CI green on `main` (run 48064787438) |
-| M2a Follow-ups, tenancy, authorization, audit, workspace shell | In progress | Part 1 done (see below) |
+| M2a Follow-ups, tenancy, authorization, audit, workspace shell | Done locally | See "M2a Part 1" and "M2a Part 2"; closes with green CI on `main` |
 | M2b Invitations | Not started | |
 | M3 Messaging and realtime delivery | Not started | |
 | M4 Collaborative documents | Not started | |
@@ -144,6 +145,39 @@ Known limits of M1b:
 | 3 | `drizzle-kit` out of the web production tree | **Excluded** with the scoped pnpm overrides `better-auth>drizzle-kit: "-"` and `better-auth>vitest: "-"` (both were optional peers that pnpm linked because the workspace has them). `pnpm why --prod` finds no `drizzle-kit`, `esbuild`, `vitest`, `vite` or `tsx` for `@syncspace/web`; CI fails if any appears in the web image | `pnpm-workspace.yaml`, ARCHITECTURE §15.4 F-8 |
 | 4 | Type stripping recorded and enforced | ARCHITECTURE §15.5; `erasableSyntaxOnly` in `apps/web/tsconfig.json` plus an ESLint rule for `apps/web/server` (tested). One parameter property rewritten | `apps/web/tsconfig.json`, `eslint.config.mjs` |
 
+## M2a Part 2 — tenancy and authorization (2026-12-08)
+
+| Topic | Result |
+|---|---|
+| Database | Migration `0002_tenancy`: `org_role`, `workspace_role`, `organizations`, `organization_members`, `workspaces`, `workspace_members`, `audit_log` with the checks, partial unique slug indexes, the owner index and on-delete actions of SCHEMA §4.5–§4.8 and §4.20. Hand-written `REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM syncspace_app`. `tenancy-schema.int.test.ts` asserts every constraint and the privileges (`42501`) |
+| Policy | `@syncspace/authz`: `decide(permission, facts)` for PERMISSIONS §3, §4.1, §4.4 and §5; facts from PostgreSQL per decision, inside the locking transaction for changes. 27 permissions (5 self-service, 10 organization, 12 workspace); `matrix.test.ts` generates 216 cases and fails if code and table name different permissions. Lint rule `syncspace/no-role-comparison` outside the package |
+| Services | `@syncspace/core` tenancy: every change locks the workspace or organization row, re-checks the policy and writes its audit entry in one transaction |
+| API | API §4.1–§4.3 and the audit endpoints, plus slug availability; the endpoint catalogue `ENDPOINTS` drives the generated cross-tenant suite and a `check:docs` check |
+| UI | Onboarding, workspace shell with switcher and drawer, members, workspace settings, audit log, organization settings; four new screenshots |
+
+Deviations from the Phase 0 documents, all recorded where they apply:
+
+| Deviation | Reason | Recorded in |
+|---|---|---|
+| `workspace_members.invitation_id` is not created yet | Its foreign key needs `invitations` (M2b) | SCHEMA §4.8 |
+| No default channel on organization or workspace creation | Conversations arrive in M3 | API §4.2 |
+| Removing an organization member who alone owns one of its workspaces is refused with `LAST_OWNER` | Removal would leave that workspace without an owner | API §4.2, PERMISSIONS §3 |
+| `member.remove` on yourself is refused (`403`) | Leaving is `workspace.leave`, which has its own last-owner rule | PERMISSIONS §4.1 |
+| A guest's member list holds only the guest | "People who share a conversation or document" is empty until M3/M4 | PERMISSIONS §4.1, API §4.3 |
+| Responses carry `permissions` and member `actions` | The UI shows controls by policy without comparing roles (additive) | API §2 |
+| New endpoint `GET /organizations/slug-availability` | Live slug feedback in onboarding | API §4.2 |
+| Audit entries record no IP address | The brief allows no personal data beyond IDs; `ip` stays null | `packages/core/src/tenancy/audit.ts` |
+| Document transfer and orphaned-channel handling on removal are not applied | Documents and channels arrive in M4 and M3 | API §4.2, §4.3 |
+| Organization settings live at `/o/{organizationId}/settings` | ARCHITECTURE §6 names only workspace routes | ARCHITECTURE §6 |
+| `matrix.test.ts` keeps its name and is added to the Vitest unit project explicitly | PERMISSIONS §7 names the file | `vitest.config.ts` |
+
+Known limits of M2a:
+
+- Members are added by seeding rows in tests; invitations arrive in M2b.
+- No realtime events or connection revocation on removal (M3).
+- The audit view names people from the current member list; IDs of former
+  members are shown shortened.
+
 ## Decisions
 
 All fourteen default architecture decisions were confirmed and recorded as
@@ -233,12 +267,14 @@ None blocks M1 – M5.
 
 ## Next task
 
-**M2a Part 2 — tenancy and authorization** (organizations, workspaces,
-membership, roles, the full policy matrix, `audit_log`, the workspace shell).
-Invitations are M2b.
+**M2b — invitations** (after CI is green on `main` for M2a): the
+`invitations` and `invitation_channels` tables (and
+`workspace_members.invitation_id`), API §4.4, the credential-in-fragment
+acceptance flow with sign-up hand-off, ROADMAP M2 criteria 1, 5, 6 and 8 and
+the invitation parts of 9.
 
-Read first: `CLAUDE.md`, ROADMAP M2, PERMISSIONS, SCHEMA §4.5–§4.8 and
-§4.20, API §4.1–§4.3, ADR 0005 and 0013, DESIGN_SYSTEM.md.
+Read first: `CLAUDE.md`, ROADMAP M2, API §4.4, SCHEMA §4.8–§4.10,
+THREAT_MODEL §5.3, PERMISSIONS §4.1 and §5.
 
 Before starting: `docker compose -f infra/docker/compose.yaml up -d --wait`
 and `pnpm db:migrate`.
