@@ -90,3 +90,45 @@ export async function sessionTokenOf(client: APIRequestContext | BrowserContext)
   if (cookie === undefined) throw new Error("no session cookie");
   return decodeURIComponent(cookie.value).split(".")[0] ?? "";
 }
+
+export function uniqueSlug(label = "org"): string {
+  return `${label}-${randomBytes(5).toString("hex")}`;
+}
+
+export interface Tenant {
+  organizationId: string;
+  workspaceId: string;
+  slug: string;
+}
+
+/** `POST /organizations` as the client's user: a new organization and first workspace. */
+export async function createTenant(
+  client: APIRequestContext,
+  names: { name?: string; workspaceName?: string } = {},
+): Promise<Tenant> {
+  const slug = uniqueSlug();
+  const response = await client.post("/api/v1/organizations", {
+    data: {
+      name: names.name ?? "Acme",
+      slug,
+      workspaceName: names.workspaceName ?? "General",
+    },
+  });
+  if (response.status() !== 201) {
+    throw new Error(`create organization: ${response.status()} ${await response.text()}`);
+  }
+  const { data } = (await response.json()) as {
+    data: { organization: { id: string }; workspace: { id: string } };
+  };
+  return { organizationId: data.organization.id, workspaceId: data.workspace.id, slug };
+}
+
+/** A signed-in API client for a brand-new account, with its user ID. */
+export async function signedInUser(label = "user") {
+  const client = await apiClient();
+  const account = newAccount(label);
+  const response = await signUp(client, account);
+  if (response.status() !== 200) throw new Error(`sign-up: ${response.status()}`);
+  const body = (await response.json()) as { user: { id: string } };
+  return { client, account, userId: body.user.id };
+}

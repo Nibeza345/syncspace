@@ -4,17 +4,19 @@ import {
   updateMeResponseSchema,
   meResponseSchema,
 } from "@syncspace/contracts";
+import { listMyTenancy } from "@syncspace/core";
 import { apiRoute, authorize } from "@/lib/server/api";
 import { getAuth } from "@/lib/server/auth";
 import { readJson } from "@/lib/server/http";
 
 export const dynamic = "force-dynamic";
 
-/** `GET /api/v1/me` (API.md §4.1). Organizations and workspaces arrive in M2. */
-export const GET = apiRoute({ rateLimit: "read" }, async ({ current }) => {
+/** `GET /api/v1/me` (API.md §4.1): the account, its organizations and workspaces. */
+export const GET = apiRoute({ rateLimit: "read" }, async ({ current, service }) => {
   authorize(current, "account.read", current.user.id);
+  const tenancy = await listMyTenancy(service);
   const body: MeResponse = meResponseSchema.parse({
-    data: { user: current.user, organizations: [], workspaces: [] },
+    data: { user: current.user, ...tenancy },
   });
   return { body };
 });

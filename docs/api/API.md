@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR) |
-| Version | 1.4 (2026-12-08) — §3: sessions identified by ID; no credential in any response body |
+| Version | 1.5 (2026-12-08) — M2a: §4.1–§4.3 implemented; detail shapes with permissions and member actions; slug availability |
 | Related | [ADR 0003](../adr/0003-rest-api-and-zod-contracts.md) · [Permissions](../security/PERMISSIONS.md) · [Schema](../database/SCHEMA.md) · [Realtime protocol](REALTIME_PROTOCOL.md) |
 
 ## 1. Conventions
@@ -22,6 +22,13 @@
 - **Authorization**: the "Permission" column names the check performed by
   `@syncspace/authz`. Every name appears in
   [PERMISSIONS.md](../security/PERMISSIONS.md).
+- **Tenant scope** comes from the path only. A path ID that is not a UUID,
+  an unknown ID, a soft-deleted resource and another tenant's resource all
+  answer the same `404 NOT_FOUND` body. Request bodies never carry
+  `workspaceId` or `organizationId` (unknown properties are rejected).
+  The endpoints of §4.1–§4.3 are also listed in
+  `packages/contracts/src/endpoints.ts`, from which the cross-tenant tests
+  are generated; `pnpm check:docs` keeps the two in step.
 - **Caching**: every response carries `Cache-Control: private, no-store`.
 - **Request ID**: every response carries `X-Request-Id`; it is also in error
   bodies and logs.
@@ -92,16 +99,27 @@ Every endpoint can return `400`, `401`, `413`, `422`, `429`, `500`. The
 // User (email only where noted)
 { "id": "uuid", "name": "Mei Tanaka", "image": null }
 
-// Organization
+// Organization (in GET /me lists)
 { "id": "uuid", "name": "Acme", "slug": "acme", "role": "owner", "createdAt": "…" }
 
-// Workspace
+// OrganizationDetail = Organization + the caller's permissions there
+{ …Organization, "permissions": ["org.read", "org.update", …] }
+
+// Workspace (in GET /me lists; in an organization's workspace list "role" may be null)
 { "id": "uuid", "organizationId": "uuid", "name": "Design", "slug": "design",
   "role": "member", "createdAt": "…" }
 
+// WorkspaceDetail = Workspace + organization name + the caller's permissions there
+{ …Workspace, "organizationName": "Acme", "permissions": ["workspace.read", "member.list", …] }
+
 // WorkspaceMember
 { "user": { "id": "uuid", "name": "Mei Tanaka", "image": null, "email": "mei@example.test" },
-  "role": "member", "joinedAt": "…" }            // email: owners and admins only
+  "role": "member", "joinedAt": "…",              // email: owners and admins only
+  "actions": { "roles": ["guest"], "remove": true } }  // what the caller may do to this member
+
+// OrganizationMember
+{ "user": { "id": "uuid", "name": "Mei Tanaka", "image": null, "email": "mei@example.test" },
+  "role": "member", "createdAt": "…", "actions": { "roles": ["owner"], "remove": true } }
 
 // Invitation
 { "id": "uuid", "role": "guest", "channelIds": ["uuid"], "expiresAt": "…",
@@ -149,6 +167,10 @@ Every endpoint can return `400`, `401`, `413`, `422`, `429`, `500`. The
   "targetType": "user", "targetId": "uuid", "metadata": { "role": "guest" },
   "createdAt": "…" }
 ```
+
+`permissions` and `actions` are computed by `@syncspace/authz` for the
+caller, so clients show only the controls the policy allows without
+comparing roles themselves. They are hints: every request is checked again.
 
 ## 3. Authentication (`/api/auth`, Better Auth)
 
@@ -211,33 +233,34 @@ there is no socket to close and no audit table, so no hook is registered.
 
 | Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
 |---|---|---|---|---|---|---|---|---|
-| GET | `/me` | Session | `account.read` | — | `200 { "data": { "user": User + "email", "organizations": [Organization], "workspaces": [Workspace] } }` (both lists are `[]` until the tenancy tables arrive in M2) | — | `users`, `organization_members`, `organizations`, `workspace_members`, `workspaces` | `read` |
+| GET | `/me` | Session | `account.read` | — | `200 { "data": { "user": User + "email", "organizations": [Organization], "workspaces": [Workspace] } }` — live (not soft-deleted) organizations and workspaces the caller belongs to | — | `users`, `organization_members`, `organizations`, `workspace_members`, `workspaces` | `read` |
 | PATCH | `/me` | Session | `account.update` | `{ "name": "Mei T." }` | `200 { "data": User }` | — | `users` | `write` |
 
 ### 4.2 Organizations
 
 | Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
 |---|---|---|---|---|---|---|---|---|
-| POST | `/organizations` | Session | `org.create` | `{ "name": "Acme", "slug": "acme", "workspaceName": "General" }` | `201 { "data": { "organization": Organization, "workspace": Workspace } }` — also creates the first workspace and its default channel | `NAME_TAKEN`, `LIMIT_REACHED` (10 organizations per creator) | `organizations`, `organization_members`, `workspaces`, `workspace_members`, `conversations`, `conversation_members`, `audit_log` | `admin` |
-| GET | `/organizations/{organizationId}` | Session | `org.read` | — | `200 { "data": Organization }` | `NOT_FOUND` | `organizations`, `organization_members` | `read` |
-| PATCH | `/organizations/{organizationId}` | Session | `org.update` | `{ "name"?, "slug"? }` | `200 { "data": Organization }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN` | `organizations`, `audit_log` | `admin` |
+| POST | `/organizations` | Session | `org.create` | `{ "name": "Acme", "slug": "acme", "workspaceName": "General" }` | `201 { "data": { "organization": OrganizationDetail, "workspace": WorkspaceDetail } }` — also creates the first workspace (slug derived from `workspaceName`, else `general`), with the creator as owner of both, audited (`organization.created`, `workspace.created`). The default channel is added in M3 | `NAME_TAKEN`, `LIMIT_REACHED` (10 organizations per creator) | `organizations`, `organization_members`, `workspaces`, `workspace_members`, `conversations`, `conversation_members`, `audit_log` | `admin` |
+| GET | `/organizations/slug-availability` | Session | `org.create` | `?slug=acme` | `200 { "data": { "slug", "available": boolean, "reason"? } }` — onboarding feedback; reserved and malformed slugs are unavailable | — | `organizations` | `read` |
+| GET | `/organizations/{organizationId}` | Session | `org.read` | — | `200 { "data": OrganizationDetail }` | `NOT_FOUND` | `organizations`, `organization_members` | `read` |
+| PATCH | `/organizations/{organizationId}` | Session | `org.update` | `{ "name"?, "slug"? }` (at least one) | `200 { "data": OrganizationDetail }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN` | `organizations`, `audit_log` | `admin` |
 | DELETE | `/organizations/{organizationId}` | Session | `org.delete` | — | `204` (soft delete; all live connections for its workspaces are revoked) | `NOT_FOUND`, `FORBIDDEN` | `organizations`, `audit_log` | `admin` |
-| GET | `/organizations/{organizationId}/members` | Session | `org.member.list` | cursor | `200` list of `{ "user": User + "email", "role", "createdAt" }` | `NOT_FOUND`, `FORBIDDEN` | `organization_members`, `users` | `read` |
-| PATCH | `/organizations/{organizationId}/members/{userId}` | Session | `org.member.update` | `{ "role": "owner" }` | `200` updated member | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `organization_members`, `audit_log` | `admin` |
-| DELETE | `/organizations/{organizationId}/members/{userId}` | Session | `org.member.remove` | — | `204` (removes all workspace memberships in the organization, applying the same document-transfer and orphaned-private-channel rules as workspace member removal; revokes live connections) | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `organization_members`, `workspace_members`, `conversations`, `document_members`, `audit_log` | `admin` |
+| GET | `/organizations/{organizationId}/members` | Session | `org.member.list` | cursor | `200` list of OrganizationMember | `NOT_FOUND`, `FORBIDDEN` | `organization_members`, `users` | `read` |
+| PATCH | `/organizations/{organizationId}/members/{userId}` | Session | `org.member.update` | `{ "role": "owner" }` | `200 { "data": OrganizationMember }` | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `organization_members`, `audit_log` | `admin` |
+| DELETE | `/organizations/{organizationId}/members/{userId}` | Session | `org.member.remove` | — | `204` (removes all workspace memberships in the organization in the same transaction, each audited; from M3/M4 also the document-transfer and orphaned-private-channel rules of workspace member removal, and live-connection revocation). `LAST_OWNER` also when the person is the only owner of one of the organization's workspaces (`details.workspaceId`): make someone else its owner, or claim it, first | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `organization_members`, `workspace_members`, `conversations`, `document_members`, `audit_log` | `admin` |
 | GET | `/organizations/{organizationId}/workspaces` | Session | `org.workspace.list` | unpaged (limit 50 workspaces per organization) | `200 { "data": [Workspace] }` — `role` is `null` for workspaces an organization owner has not joined | `NOT_FOUND` | `workspaces`, `workspace_members` | `read` |
-| POST | `/organizations/{organizationId}/workspaces` | Session | `org.workspace.create` | `{ "name": "Design", "slug": "design" }` | `201 { "data": Workspace }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN`, `LIMIT_REACHED` | `workspaces`, `workspace_members`, `conversations`, `conversation_members`, `audit_log` | `admin` |
+| POST | `/organizations/{organizationId}/workspaces` | Session | `org.workspace.create` | `{ "name": "Design", "slug": "design" }` | `201 { "data": WorkspaceDetail }` — the creator becomes its owner | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN`, `LIMIT_REACHED` | `workspaces`, `workspace_members`, `conversations`, `conversation_members`, `audit_log` | `admin` |
 | GET | `/organizations/{organizationId}/audit-log` | Session | `org.audit.read` | cursor | `200` list of AuditEntry (entries with no workspace) | `NOT_FOUND`, `FORBIDDEN` | `audit_log` | `read` |
 
 ### 4.3 Workspaces and members
 
 | Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
 |---|---|---|---|---|---|---|---|---|
-| GET | `/workspaces/{workspaceId}` | Session | `workspace.read` | — | `200 { "data": Workspace }` | `NOT_FOUND` | `workspaces`, `workspace_members` | `read` |
-| PATCH | `/workspaces/{workspaceId}` | Session | `workspace.update` | `{ "name"?, "slug"? }` | `200 { "data": Workspace }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN` | `workspaces`, `audit_log` | `admin` |
+| GET | `/workspaces/{workspaceId}` | Session | `workspace.read` | — | `200 { "data": WorkspaceDetail }` | `NOT_FOUND` | `workspaces`, `workspace_members` | `read` |
+| PATCH | `/workspaces/{workspaceId}` | Session | `workspace.update` | `{ "name"?, "slug"? }` (at least one) | `200 { "data": WorkspaceDetail }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN` | `workspaces`, `audit_log` | `admin` |
 | DELETE | `/workspaces/{workspaceId}` | Session | `workspace.delete` | — | `204` (soft delete; live connections revoked) | `NOT_FOUND`, `FORBIDDEN` | `workspaces`, `audit_log` | `admin` |
-| POST | `/workspaces/{workspaceId}/claim` | Session | `org.workspace.claim` | — | `200 { "data": Workspace }` with `role: "owner"` | `NOT_FOUND`, `FORBIDDEN` | `workspaces`, `organization_members`, `workspace_members`, `conversation_members`, `audit_log` | `admin` |
-| GET | `/workspaces/{workspaceId}/members` | Session | `member.list` | cursor; `role?` filter; `query?` name prefix (mention autocomplete) | `200` list of WorkspaceMember (filtered for guests) | `NOT_FOUND` | `workspace_members`, `users`, `conversation_members`, `document_members` | `read` |
+| POST | `/workspaces/{workspaceId}/claim` | Session | `org.workspace.claim` | — | `200 { "data": WorkspaceDetail }` with `role: "owner"`; audited as `workspace.claimed` | `NOT_FOUND`, `FORBIDDEN` | `workspaces`, `organization_members`, `workspace_members`, `conversation_members`, `audit_log` | `admin` |
+| GET | `/workspaces/{workspaceId}/members` | Session | `member.list` | cursor; `role?` filter; `query?` name prefix (mention autocomplete) | `200` list of WorkspaceMember (filtered for guests: until conversations and documents exist (M3, M4) a guest sees only themselves) | `NOT_FOUND` | `workspace_members`, `users`, `conversation_members`, `document_members` | `read` |
 | PATCH | `/workspaces/{workspaceId}/members/{userId}` | Session | `member.role.update` | `{ "role": "admin" }` | `200 { "data": WorkspaceMember }` | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `workspace_members`, `conversation_members`, `audit_log` | `admin` |
 | DELETE | `/workspaces/{workspaceId}/members/{userId}` | Session | `member.remove` | — | `204`. In one transaction: documents solely managed by the target get the caller as manager; private channels whose only member is the target are soft-deleted (audited as `conversation.orphan_deleted`); the membership row is deleted (cascading to conversation memberships, document grants, notifications). Then live connections are revoked | `NOT_FOUND`, `FORBIDDEN`, `LAST_OWNER` | `workspace_members`, `conversations`, `conversation_members`, `document_members`, `notifications`, `audit_log` | `admin` |
 | POST | `/workspaces/{workspaceId}/leave` | Session | `workspace.leave` | `{ "transferDocumentsTo"?: "uuid" }` — required if the caller is the only manager of any document | `204`. Private channels whose only member is the caller are soft-deleted (audited) | `NOT_FOUND`, `LAST_OWNER`, `LAST_MANAGER` | `workspace_members`, `conversations`, `conversation_members`, `document_members`, `notifications`, `audit_log` | `admin` |

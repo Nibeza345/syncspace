@@ -19,6 +19,7 @@
     "@syncspace/bus": "workspace:*",
     "@syncspace/config": "workspace:*",
     "@syncspace/contracts": "workspace:*",
+    "@syncspace/core": "workspace:*",
     "@syncspace/db": "workspace:*",
     "@syncspace/observability": "workspace:*",
     "better-auth": "1.7.29",

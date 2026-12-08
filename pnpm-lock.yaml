@@ -256,6 +256,9 @@ importers:
       '@syncspace/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@syncspace/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@syncspace/db':
         specifier: workspace:*
         version: link:../../packages/db

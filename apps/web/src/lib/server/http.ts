@@ -1,4 +1,5 @@
 import { type ErrorCode, httpStatusForError, makeErrorEnvelope } from "@syncspace/contracts";
+import { DomainError } from "@syncspace/core";
 import { createRequestId, runWithRequestId } from "@syncspace/observability";
 import type { z } from "zod";
 import { getServerResources } from "./resources";
@@ -98,6 +99,17 @@ export function toErrorResponse(requestId: string, error: unknown): Response {
       );
     }
     return errorResponse(requestId, error);
+  }
+  if (error instanceof DomainError) {
+    // A policy refusal (404 or 403) is a security event worth counting.
+    const denied = error.code === "NOT_FOUND" || error.code === "FORBIDDEN";
+    return toErrorResponse(
+      requestId,
+      new HttpError(error.code, error.message, {
+        ...(error.details === undefined ? {} : { details: error.details }),
+        ...(denied ? { securityEvent: "authorization_denied" as const } : {}),
+      }),
+    );
   }
   getServerResources().logger.error({ err: error }, "unhandled error in route handler");
   return errorResponse(requestId, new HttpError("INTERNAL", "Something went wrong."));

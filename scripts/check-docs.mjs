@@ -163,6 +163,42 @@ const tables = new Set([...schema.matchAll(/^### 4\.\d+ `([a-z_]+)`/gm)].map((m)
   report("error codes", problems, `${defined.size} defined, ${used.size} used, contracts in step`);
 }
 
+// 3b. Endpoint catalogue ------------------------------------------------------
+// packages/contracts/src/endpoints.ts lists the implemented /api/v1 endpoints
+// (generated tests use it). API.md §4.1–§4.3, the implemented sections, must
+// list exactly those, with the same permission.
+{
+  const problems = [];
+  const source = read("packages/contracts/src/endpoints.ts");
+  const catalogue = new Map(
+    [...source.matchAll(/method: "([A-Z]+)",\s*path: "([^"]+)",\s*permission: "([^"]+)"/g)].map(
+      (m) => [`${m[1]} ${m[2]}`, m[3]],
+    ),
+  );
+  const start = api.indexOf("### 4.1 Account");
+  const end = api.indexOf("### 4.4 ");
+  const documented = new Map(
+    [
+      ...api
+        .slice(start, end)
+        .matchAll(/^\| (GET|POST|PATCH|DELETE) \| `([^`]+)` \| [^|]+ \| `([^`]+)` \|/gm),
+    ].map((m) => [`${m[1]} ${m[2]}`, m[3]]),
+  );
+  for (const [endpoint, permission] of catalogue) {
+    if (!documented.has(endpoint))
+      problems.push(`ENDPOINTS has ${endpoint}, API.md §4.1–§4.3 does not`);
+    else if (documented.get(endpoint) !== permission) {
+      problems.push(
+        `${endpoint}: ENDPOINTS says ${permission}, API.md says ${documented.get(endpoint)}`,
+      );
+    }
+  }
+  for (const endpoint of documented.keys()) {
+    if (!catalogue.has(endpoint)) problems.push(`API.md lists ${endpoint}, ENDPOINTS does not`);
+  }
+  report("endpoint catalogue", problems, `${catalogue.size} endpoints, API.md §4.1–§4.3 in step`);
+}
+
 // 4. Requirements ------------------------------------------------------------
 const milestones = new Set([...roadmap.matchAll(/^## (M\d+|MR) /gm)].map((m) => m[1]));
 const frRows = [...prd.matchAll(/^\| (FR-\d{3}) \|.*\| ([^|]+) \|$/gm)];

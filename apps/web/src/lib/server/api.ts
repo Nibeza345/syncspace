@@ -1,50 +1,98 @@
 import { canSelf, type SelfServicePermission } from "@syncspace/authz";
-import { assertSameOrigin, HttpError, jsonResponse, withRequestContext } from "./http";
+import type { ServiceContext } from "@syncspace/core";
+import type { z } from "zod";
+import {
+  assertSameOrigin,
+  baseHeaders,
+  fieldErrors,
+  HttpError,
+  jsonResponse,
+  withRequestContext,
+} from "./http";
 import { enforceRateLimits, type RateLimitName } from "./rate-limits";
 import { getServerResources } from "./resources";
 import { requireSession, type CurrentSession } from "./session";
 
-export interface ApiContext {
+export interface ApiContext<P extends string = never> {
   request: Request;
   requestId: string;
   current: CurrentSession;
+  /** Validated path parameters (UUIDs). */
+  params: Record<P, string>;
+  /** The domain service context for the caller. */
+  service: ServiceContext;
 }
 
 export interface ApiResult {
+  /** 204 sends no body. */
   status?: number;
-  body: unknown;
+  body?: unknown;
 }
 
-export interface ApiRouteOptions {
-  rateLimit: Extract<RateLimitName, "read" | "write">;
+export interface ApiRouteOptions<P extends string> {
+  rateLimit: Extract<RateLimitName, "read" | "write" | "admin">;
+  /** Path parameters; each must be a UUID, or the answer is 404 like any unknown ID. */
+  params?: readonly P[];
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type RouteContext = { params: Promise<Record<string, string | string[] | undefined>> };
 
 /**
  * Wraps an authenticated `/api/v1` handler. The order is fixed:
- * Origin check → session (401) → rate limit (per user) → handler. Every
- * response, error or not, carries the envelope, `X-Request-Id` and
- * `Cache-Control: private, no-store`.
+ * Origin check → session (401) → path IDs (404) → rate limit (per user) →
+ * handler. Every response, error or not, carries the envelope,
+ * `X-Request-Id` and `Cache-Control: private, no-store`. Authorization
+ * happens in the handler's service call, through `@syncspace/authz`.
  */
-export function apiRoute(
-  options: ApiRouteOptions,
-  handler: (context: ApiContext) => Promise<ApiResult>,
-): (request: Request) => Promise<Response> {
-  return (request) =>
+export function apiRoute<P extends string = never>(
+  options: ApiRouteOptions<P>,
+  handler: (context: ApiContext<P>) => Promise<ApiResult>,
+): (request: Request, route: RouteContext) => Promise<Response> {
+  return (request, route) =>
     withRequestContext(request, async (requestId) => {
       assertSameOrigin(request, getServerResources().env.APP_ORIGIN);
       const current = await requireSession(request);
+      const raw = (await route?.params) ?? {};
+      const params = {} as Record<P, string>;
+      for (const name of options.params ?? []) {
+        const value = raw[name];
+        if (typeof value !== "string" || !UUID.test(value)) {
+          throw new HttpError("NOT_FOUND", "Not found.");
+        }
+        params[name] = value.toLowerCase();
+      }
       const rateHeaders = await enforceRateLimits([
         { rule: options.rateLimit, key: `user:${current.user.id}` },
       ]);
-      const result = await handler({ request, requestId, current });
+      const service: ServiceContext = {
+        db: getServerResources().db,
+        actor: { userId: current.user.id },
+      };
+      const result = await handler({ request, requestId, current, params, service });
       const headers = new Headers(rateHeaders);
       for (const cookie of current.setCookies) headers.append("Set-Cookie", cookie);
-      return jsonResponse(result.body, {
-        status: result.status ?? 200,
-        requestId,
-        headers,
-      });
+      if (result.status === 204) {
+        for (const [name, value] of Object.entries(baseHeaders(requestId))) {
+          headers.set(name, value);
+        }
+        return new Response(null, { status: 204, headers });
+      }
+      return jsonResponse(result.body, { status: result.status ?? 200, requestId, headers });
     });
+}
+
+/** Parses the query string with a contract schema: `422` with `details.fields`. */
+export function readQuery<S extends z.ZodType>(request: Request, schema: S): z.output<S> {
+  const query = Object.fromEntries(new URL(request.url).searchParams);
+  const result = schema.safeParse(query);
+  if (!result.success) {
+    throw new HttpError("VALIDATION_FAILED", "Query parameters are invalid.", {
+      details: { fields: fieldErrors(result.error) },
+    });
+  }
+  return result.data;
 }
 
 /**
