@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5); deferred tables sketched in §6 |
-| Version | 1.2 (2026-12-07) — DM restore covers every keyed participant |
+| Version | 1.3 (2026-12-08) — M2a: tenancy tables and `audit_log` migrated (`0002_tenancy`) |
 | Engine | PostgreSQL 18 (one database, schema `public`; pg-boss owns schema `pgboss`) |
 | Related | [ADR 0006](../adr/0006-drizzle-orm.md) · [ADR 0009](../adr/0009-message-ordering.md) · [ADR 0013](../adr/0013-uuidv7-and-tenant-keys.md) · [API](../api/API.md) |
 
@@ -284,6 +284,8 @@ this table when the referenced row is deleted.
 
 - Unique: `organizations_slug_key (slug) WHERE deleted_at IS NULL` — slug lookup and uniqueness.
 - Index: `organizations_deleted_at_idx (deleted_at) WHERE deleted_at IS NOT NULL` — purge job.
+- Index: `organizations_created_by_idx (created_by)` — the per-creator limit of API §5 (10 organizations).
+- Checks: `organizations_name_length` (1–80), `organizations_slug_length` (3–40), `organizations_slug_format` (the pattern above). Reserved slugs (`api`, `w`, `settings`, `admin`, `auth`, `sign-in`, `sign-up`) are rejected by the contract, not the database.
 
 ### 4.6 `organization_members`
 
@@ -315,6 +317,7 @@ this table when the referenced row is deleted.
 
 - Unique: `workspaces_org_slug_key (organization_id, slug) WHERE deleted_at IS NULL` — slug routing; list workspaces of an organization.
 - Index: `workspaces_deleted_at_idx (deleted_at) WHERE deleted_at IS NOT NULL` — purge job.
+- Checks: `workspaces_name_length`, `workspaces_slug_length`, `workspaces_slug_format` (same rules as organizations).
 
 ### 4.8 `workspace_members`
 
@@ -326,7 +329,7 @@ The single source of truth for resource permissions.
 | `user_id` | uuid | NN | | PK part; FK → `users(id)` ON DELETE CASCADE |
 | `role` | workspace_role | NN | | |
 | `invited_by` | uuid | null | | FK → `users(id)` ON DELETE SET NULL |
-| `invitation_id` | uuid | null | | FK → `invitations(id)` ON DELETE SET NULL |
+| `invitation_id` | uuid | null | | FK → `invitations(id)` ON DELETE SET NULL. **Added in M2b** with the `invitations` table; the M2a migration does not create it |
 | `joined_at` | timestamptz | NN | `now()` | |
 
 - PK `(workspace_id, user_id)` — the policy lookup on every request; member list.
@@ -624,6 +627,10 @@ Append-only. It has **no foreign keys**, so entries outlive what they describe.
 
 - Index: `audit_log_workspace_idx (workspace_id, id DESC)` — audit view for a workspace.
 - Index: `audit_log_org_idx (organization_id, id DESC)` — organization-level events.
+- Checks: `audit_log_action_length` (1–100), `audit_log_target_type` (one of the values listed for `target_type`).
+- Migration `0002_tenancy` ends with the hand-written
+  `REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM syncspace_app`;
+  `tenancy-schema.int.test.ts` asserts the privileges (`42501` for the three).
 - `syncspace_app` has `INSERT` and `SELECT` only. Entries older than 365 days
   are deleted by the `audit.prune` job running as `syncspace_owner`.
 
