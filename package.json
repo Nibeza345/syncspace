@@ -22,6 +22,7 @@
     "dev": "node scripts/dev.mjs",
     "secret-scan": "node scripts/secret-scan.mjs",
     "check:docs": "node scripts/check-docs.mjs",
+    "verify": "node scripts/verify.mjs",
     "clean": "node scripts/clean.mjs"
   },
   "devDependencies": {
