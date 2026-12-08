@@ -398,11 +398,13 @@ test.describe("keyboard only (M1 criterion 15)", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByText("Profile saved", { exact: true })).toBeVisible();
 
-    // Theme toggle: arrows move between the options, Space selects.
+    // Theme toggle: arrows move between the options, Space selects. Radix
+    // moves roving focus in a timeout, so wait for it before the next key.
     await page.getByRole("radio", { name: "System" }).focus();
     await page.keyboard.press("ArrowRight");
     await expect(page.getByRole("radio", { name: "Light" })).toBeFocused();
     await page.keyboard.press("ArrowRight");
+    await expect(page.getByRole("radio", { name: "Dark" })).toBeFocused();
     await page.keyboard.press("Space");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   });
