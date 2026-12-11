@@ -50,3 +50,28 @@ export async function seedOrganizationMember(
     [organizationId, userId, role],
   );
 }
+
+/** Moves an invitation's expiry into the past (no endpoint does this). */
+export async function expireInvitation(invitationId: string): Promise<void> {
+  await db().query(
+    "UPDATE invitations SET expires_at = now() - interval '1 second' WHERE id = $1",
+    [invitationId],
+  );
+}
+
+/** Every text, JSON and binary value in the public schema that contains `needle`. */
+export async function findInDatabase(needle: string): Promise<string[]> {
+  const columns = await db().query<{ table_name: string; column_name: string }>(
+    `SELECT table_name, column_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND data_type IN ('text', 'character varying', 'jsonb', 'bytea')`,
+  );
+  const found: string[] = [];
+  for (const { table_name, column_name } of columns.rows) {
+    const { rows } = await db().query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "${table_name}" WHERE position($1 in "${column_name}"::text) > 0`,
+      [needle],
+    );
+    if ((rows[0]?.n ?? 0) > 0) found.push(`${table_name}.${column_name}`);
+  }
+  return found;
+}

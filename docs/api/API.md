@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR) |
-| Version | 1.5 (2026-12-08) — M2a: §4.1–§4.3 implemented; detail shapes with permissions and member actions; slug availability |
+| Version | 1.6 (2026-12-11) — M2b: §4.4 invitations implemented; AuditEntry names |
 | Related | [ADR 0003](../adr/0003-rest-api-and-zod-contracts.md) · [Permissions](../security/PERMISSIONS.md) · [Schema](../database/SCHEMA.md) · [Realtime protocol](REALTIME_PROTOCOL.md) |
 
 ## 1. Conventions
@@ -269,21 +269,44 @@ there is no socket to close and no audit table, so no hook is registered.
 
 ### 4.4 Invitations
 
-The invitation link is `https://<app-origin>/invite#<credential>`. The
-credential sits in the URL fragment, so it is never sent in a request line,
-stored in server logs or leaked through `Referer`. The page reads it and sends
-it in a request body.
+The invitation link is `<APP_ORIGIN>/invite#<credential>`. The credential is
+32 random bytes from a CSPRNG, base64url-encoded (43 characters); only its
+SHA-256 is stored (`invitations.token_hash`). It sits in the URL fragment, so
+it is never sent in a request line, stored in server logs or leaked through
+`Referer`; the `/invite` page moves it to `sessionStorage`, removes the
+fragment from the address bar and sends it in request bodies only. The plain
+credential appears in exactly one response: the create response.
+
+**Invalid credentials.** Unknown, malformed, expired, revoked and exhausted
+credentials, and credentials of a soft-deleted workspace or organization, all
+answer the same `410 INVITATION_INVALID` with the same message (bodies differ
+only in `requestId`). A credential of the wrong shape is a 410, not a 422.
+
+**Guests.** In M2b invitations grant the role `member` only: `role: "guest"`
+returns `422 VALIDATION_FAILED` with `details.fields.role` "Guest
+invitations arrive with channels…", and `channelIds` is not accepted. Guest
+invitations, channel grants and joining the default channel arrive with
+channels in M3.
 
 | Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
 |---|---|---|---|---|---|---|---|---|
-| POST | `/workspaces/{workspaceId}/invitations` | Session | `invitation.create` | `{ "role": "guest", "channelIds": ["uuid"], "expiresInHours": 168, "maxUses": 1 }` — `channelIds` required and non-empty for guests, forbidden for members; each channel must be one the caller can add members to | `201 { "data": { "invitation": Invitation, "url": "https://app.example.test/invite#FAKE-INVITE-CREDENTIAL" } }` — the only time the link is returned | `NOT_FOUND`, `FORBIDDEN`, `LIMIT_REACHED` (50 active invitations per workspace) | `invitations`, `invitation_channels`, `conversations`, `audit_log` | `admin` |
-| GET | `/workspaces/{workspaceId}/invitations` | Session | `invitation.list` | cursor; `status?=active` | `200` list of Invitation | `NOT_FOUND`, `FORBIDDEN` | `invitations`, `invitation_channels` | `read` |
-| DELETE | `/workspaces/{workspaceId}/invitations/{invitationId}` | Session | `invitation.revoke` | — | `204` | `NOT_FOUND`, `FORBIDDEN` | `invitations`, `audit_log` | `admin` |
-| POST | `/invitations/preview` | Session | `invitation.preview` | `{ "token": "FAKE-INVITE-CREDENTIAL" }` | `200 { "data": { "workspace": { "id", "name" }, "organization": { "name" }, "role": "member", "alreadyMember": false } }` | `INVITATION_INVALID` | `invitations`, `workspaces`, `organizations`, `workspace_members` | `invite` |
-| POST | `/invitations/accept` | Session | `invitation.accept` | `{ "token": "FAKE-INVITE-CREDENTIAL" }` | `200 { "data": Workspace }`. Atomically increments `use_count`, creates organization and workspace memberships, joins the default channel (members) or the granted channels (guests) | `INVITATION_INVALID`, `ALREADY_MEMBER` | `invitations`, `invitation_channels`, `organization_members`, `workspace_members`, `conversations`, `conversation_members`, `audit_log` | `invite` |
+| POST | `/workspaces/{workspaceId}/invitations` | Session | `invitation.create` | `{ "role": "member", "expiresInHours"?: 1–720 (default 168), "maxUses"?: 1–100 (default 1) }` | `201 { "data": { "invitation": Invitation, "url": "https://app.example.test/invite#FAKE-INVITE-CREDENTIAL" } }` — the only time the link is returned. Audited (`invitation.created`; no credential, no hash) | `NOT_FOUND`, `FORBIDDEN`, `VALIDATION_FAILED` (guest), `LIMIT_REACHED` (50 active invitations per workspace, checked under the workspace row lock) | `invitations`, `audit_log` | `admin` |
+| GET | `/workspaces/{workspaceId}/invitations` | Session | `invitation.list` | cursor; `status?` = `active`, `expired`, `revoked` or `exhausted` | `200` list of Invitation, newest first (status derived on the server; never the hash) | `NOT_FOUND`, `FORBIDDEN` | `invitations`, `users` | `read` |
+| DELETE | `/workspaces/{workspaceId}/invitations/{invitationId}` | Session | `invitation.revoke` | — | `204`; sets `revoked_at` and `revoked_by` once (revoking again is `204` and changes nothing). People who already joined stay. Audited (`invitation.revoked`) | `NOT_FOUND`, `FORBIDDEN` | `invitations`, `audit_log` | `admin` |
+| POST | `/invitations/preview` | Session | `invitation.preview` | `{ "token": "FAKE-INVITE-CREDENTIAL" }` | `200 { "data": { "workspace": { "id", "name" }, "organization": { "name" }, "role": "member", "alreadyMember": false } }`. Consumes no use | `INVITATION_INVALID` | `invitations`, `workspaces`, `organizations`, `workspace_members` | `invite` (per user and per IP) |
+| POST | `/invitations/accept` | Session | `invitation.accept` | `{ "token": "FAKE-INVITE-CREDENTIAL" }` | `200 { "data": WorkspaceDetail }`. One transaction, in this order: resolve by hash → lock the workspace row → already a member? → member cap? → consume one use (the conditional `UPDATE` of SCHEMA §4.9) → organization membership (role `member`) if missing → workspace membership with `invited_by` and `invitation_id` → audit `invitation.accepted` and `workspace.member.joined`. A refusal rolls back, so it consumes no use | `INVITATION_INVALID`, `ALREADY_MEMBER` (`details.workspaceId`), `LIMIT_REACHED` (500 members per workspace) | `invitations`, `organization_members`, `workspace_members`, `audit_log` | `invite` (per user and per IP) |
 
-A signed-out visitor is sent to sign-up or sign-in first; the credential stays
-in the fragment and in `sessionStorage` until acceptance.
+```jsonc
+// Invitation
+{ "id": "uuid", "role": "member", "channelIds": [], "status": "active",
+  "expiresAt": "…", "maxUses": 1, "useCount": 0, "revokedAt": null,
+  "createdBy": "uuid", "createdByName": "Mei Tanaka", "createdAt": "…" }
+```
+
+A signed-out visitor is sent to sign-in or sign-up (`?next=/invite`, no
+credential in the URL) and returns to `/invite`, which continues from
+`sessionStorage`. The credential is cleared from `sessionStorage` after a
+successful join, after an invalid response and on sign-out.
 
 ### 4.5 Conversations
 

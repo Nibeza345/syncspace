@@ -4,6 +4,7 @@ import type { z } from "zod";
 import {
   assertSameOrigin,
   baseHeaders,
+  clientIpOf,
   fieldErrors,
   HttpError,
   jsonResponse,
@@ -30,7 +31,9 @@ export interface ApiResult {
 }
 
 export interface ApiRouteOptions<P extends string> {
-  rateLimit: Extract<RateLimitName, "read" | "write" | "admin">;
+  rateLimit: Extract<RateLimitName, "read" | "write" | "admin" | "invite">;
+  /** Also count the class per client IP (API §6: `invite` is per IP and per user). */
+  perIp?: boolean;
   /** Path parameters; each must be a UUID, or the answer is 404 like any unknown ID. */
   params?: readonly P[];
 }
@@ -65,6 +68,9 @@ export function apiRoute<P extends string = never>(
       }
       const rateHeaders = await enforceRateLimits([
         { rule: options.rateLimit, key: `user:${current.user.id}` },
+        ...(options.perIp === true
+          ? [{ rule: options.rateLimit, key: `ip:${clientIpOf(request)}` }]
+          : []),
       ]);
       const service: ServiceContext = {
         db: getServerResources().db,

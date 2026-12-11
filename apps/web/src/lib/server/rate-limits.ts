@@ -9,6 +9,7 @@ export const RATE_LIMITS = {
   "auth-signin-email": { name: "auth-signin-email", limit: 10, windowMs: 15 * 60_000 },
   write: { name: "write", limit: 120, windowMs: 60_000 },
   admin: { name: "admin", limit: 30, windowMs: 60_000 },
+  invite: { name: "invite", limit: 10, windowMs: 60_000 },
   read: { name: "read", limit: 600, windowMs: 60_000 },
 } as const satisfies Record<string, RateLimitRule>;
 

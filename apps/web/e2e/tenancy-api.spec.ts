@@ -41,10 +41,18 @@ async function send(
 test.describe("cross-tenant access (generated from ENDPOINTS)", () => {
   let victim: Tenant;
   let victimMemberId: string;
+  let victimInvitationId: string;
 
   test.beforeAll(async () => {
     const owner = await signedInUser("victim-owner");
     victim = await createTenant(owner.client);
+    const invitation = await owner.client.post(
+      `/api/v1/workspaces/${victim.workspaceId}/invitations`,
+      {
+        data: { role: "member" },
+      },
+    );
+    victimInvitationId = (await invitation.json()).data.invitation.id;
     const member = await signedInUser("victim-member");
     victimMemberId = member.userId;
     await seedMember(victim.organizationId, victim.workspaceId, member.userId, "member");
@@ -52,8 +60,9 @@ test.describe("cross-tenant access (generated from ENDPOINTS)", () => {
 
   const scoped = ENDPOINTS.filter((spec) => spec.scope !== "account");
 
-  test("the catalogue has every M2a tenant-scoped endpoint", () => {
-    expect(scoped.length).toBe(18); // 9 organization-scoped, 9 workspace-scoped
+  test("the catalogue has every tenant-scoped endpoint", () => {
+    // 9 organization-scoped; 12 workspace-scoped, 3 of them invitations (M2b).
+    expect(scoped.length).toBe(21);
   });
 
   for (const spec of scoped) {
@@ -65,11 +74,17 @@ test.describe("cross-tenant access (generated from ENDPOINTS)", () => {
         organizationId: victim.organizationId,
         workspaceId: victim.workspaceId,
         userId: victimMemberId,
+        invitationId: victimInvitationId,
       };
       const foreign = await send(outsider.client, spec, real);
       const unknown = await send(outsider.client, spec, {});
       const malformed = await outsider.client.fetch(
-        pathFor(spec, { organizationId: "not-an-id", workspaceId: "not-an-id", userId: "x" }),
+        pathFor(spec, {
+          organizationId: "not-an-id",
+          workspaceId: "not-an-id",
+          userId: "x",
+          invitationId: "x",
+        }),
         { method: spec.method, ...(spec.exampleBody ? { data: spec.exampleBody } : {}) },
       );
       expect(foreign.status(), "foreign").toBe(404);

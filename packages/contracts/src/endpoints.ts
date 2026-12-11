@@ -8,14 +8,14 @@
  */
 
 export type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
-export type RateLimitClass = "read" | "write" | "admin";
+export type RateLimitClass = "read" | "write" | "admin" | "invite";
 
 /** Which path parameter names the tenant that authorizes the request. */
 export type EndpointScope = "account" | "organization" | "workspace";
 
 export interface EndpointSpec {
   method: HttpMethod;
-  /** Path under `/api/v1`, with `{organizationId}`, `{workspaceId}`, `{userId}`. */
+  /** Path under `/api/v1`, with `{organizationId}`, `{workspaceId}`, `{userId}`, `{invitationId}`. */
   path: string;
   permission: string;
   rateLimit: RateLimitClass;
@@ -186,5 +186,44 @@ export const ENDPOINTS: readonly EndpointSpec[] = [
     permission: "audit.read",
     rateLimit: "read",
     scope: "workspace",
+  },
+  // §4.4 Invitations
+  {
+    method: "POST",
+    path: "/workspaces/{workspaceId}/invitations",
+    permission: "invitation.create",
+    rateLimit: "admin",
+    scope: "workspace",
+    exampleBody: { role: "member" },
+  },
+  {
+    method: "GET",
+    path: "/workspaces/{workspaceId}/invitations",
+    permission: "invitation.list",
+    rateLimit: "read",
+    scope: "workspace",
+  },
+  {
+    method: "DELETE",
+    path: "/workspaces/{workspaceId}/invitations/{invitationId}",
+    permission: "invitation.revoke",
+    rateLimit: "admin",
+    scope: "workspace",
+  },
+  {
+    method: "POST",
+    path: "/invitations/preview",
+    permission: "invitation.preview",
+    rateLimit: "invite",
+    scope: "account",
+    exampleBody: { token: "fake-invitation-credential" },
+  },
+  {
+    method: "POST",
+    path: "/invitations/accept",
+    permission: "invitation.accept",
+    rateLimit: "invite",
+    scope: "account",
+    exampleBody: { token: "fake-invitation-credential" },
   },
 ];
