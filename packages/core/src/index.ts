@@ -9,4 +9,5 @@ export * from "./context.js";
 export * from "./errors.js";
 export * from "./tenancy/organizations.js";
 export * from "./tenancy/workspaces.js";
+export * from "./tenancy/invitations.js";
 export { auditEntryView } from "./tenancy/audit.js";
