@@ -67,6 +67,46 @@ client also needs a cheap, exact way to know whether it has missed anything.
 - Events are published to Redis **after commit**; a failed publish is retried
   by the `realtime.republish` job.
 
+## Refinement made in M3b: head hints
+
+*Added 2026-12-11. The decision above is unchanged; this closes a gap in how
+clients learn that they are behind.*
+
+The republish job repairs a publish that **failed**. It cannot repair one
+that was **lost without failing**: `web` dies between `COMMIT` and
+`PUBLISH`, or Redis accepts the message and drops it (pub/sub is
+at-most-once, and an instance whose subscriber connection is reconnecting
+receives nothing). No job is queued, the next event may be a long time
+coming, and until then nothing tells a connected client that the
+conversation moved: gap detection needs a later event to arrive, and the
+other resync triggers (reconnect, the tab becoming visible) may not happen
+on an open, visible tab.
+
+So the gateway tells the client. For each subscription to a conversation it
+remembers the highest sequence that connection has been sent. After a
+subscribe, and on every 60 s revalidation (which already reads each
+subscribed conversation's row to re-check access), it compares that with
+`conversations.last_sequence`; when the database is ahead it sends
+`conversation.head { conversationId, lastSequence }` to that connection,
+once per head, and the client resyncs over HTTP if it is behind
+(REALTIME_PROTOCOL §6.2, §9, §10.3). After a Redis reconnect the instance
+revalidates every connection at once.
+
+- The hint carries no data and needs no ordering guarantee: it is a prompt
+  to run the same sync query, so the source of truth and the order stay in
+  PostgreSQL.
+- It costs no extra statement: `last_sequence` is one more column of the
+  set-based statement the sweep runs anyway (three statements per connection
+  whatever the number of subscriptions).
+- The worst-case staleness of a connected client after a silently lost
+  publish drops from "until the next event, reconnect or focus" to one
+  revalidation interval (60 s).
+- Rejected: a per-connection replay buffer in the gateway (see the
+  alternatives below), and an outbox table polled by the worker, which would
+  make every publish reliable at the cost of a second write path and a
+  polling loop; the hint reaches the same end state with the mechanism
+  already in place.
+
 ## Alternatives considered
 
 | Alternative | Why not |

@@ -216,22 +216,40 @@ importers:
 
   apps/realtime:
     dependencies:
+      '@syncspace/authz':
+        specifier: workspace:*
+        version: link:../../packages/authz
       '@syncspace/bus':
         specifier: workspace:*
         version: link:../../packages/bus
       '@syncspace/config':
         specifier: workspace:*
         version: link:../../packages/config
+      '@syncspace/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@syncspace/db':
         specifier: workspace:*
         version: link:../../packages/db
       '@syncspace/observability':
         specifier: workspace:*
         version: link:../../packages/observability
+      ws:
+        specifier: 8.23.2
+        version: 8.23.2
     devDependencies:
+      '@syncspace/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@syncspace/jobs':
+        specifier: workspace:*
+        version: link:../../packages/jobs
       '@syncspace/testing':
         specifier: workspace:*
         version: link:../../packages/testing
+      '@types/ws':
+        specifier: 8.18.2
+        version: 8.18.2
 
   apps/web:
     dependencies:
@@ -445,9 +463,15 @@ importers:
 
   packages/testing:
     dependencies:
+      '@syncspace/bus':
+        specifier: workspace:*
+        version: link:../bus
       '@syncspace/config':
         specifier: workspace:*
         version: link:../config
+      '@syncspace/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@syncspace/db':
         specifier: workspace:*
         version: link:../db
@@ -457,6 +481,9 @@ importers:
       pg:
         specifier: 8.23.1
         version: 8.23.1
+      ws:
+        specifier: 8.23.2
+        version: 8.23.2
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -464,12 +491,6 @@ importers:
       '@syncspace/authz':
         specifier: workspace:*
         version: link:../authz
-      '@syncspace/bus':
-        specifier: workspace:*
-        version: link:../bus
-      '@syncspace/contracts':
-        specifier: workspace:*
-        version: link:../contracts
       '@syncspace/core':
         specifier: workspace:*
         version: link:../core
@@ -479,6 +500,9 @@ importers:
       '@types/pg':
         specifier: 8.23.1
         version: 8.23.1
+      '@types/ws':
+        specifier: 8.18.2
+        version: 8.18.2
 
 packages:
 
@@ -2379,6 +2403,9 @@ packages:
   '@types/react@19.3.3':
     resolution: {integrity: sha512-K8uWpJc4teiuOPdiP1umjeA9rGMgVPiXuoL66fcS1QlwBT1WMqY8PORmub9FadopIs+RCW6siYEs7Lpq+vDlog==}
 
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
+
   '@typescript-eslint/eslint-plugin@8.74.0':
     resolution: {integrity: sha512-z3KXk1+Vm+d82ZRplOoC89ho4Rf1da5ju6sx8//92GnN532U62DGPjECXkkVqtYzIv0zoJlpO39SX2Z9tk6LVw==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
@@ -3515,6 +3542,18 @@ packages:
   word-wrap@1.2.5:
     resolution: {integrity: sha512-BN22B5eaMMI9UMtjrGd5g5eCYPpCPDUy0FJXbYsaT5zYxjFOckS53SQDE3pWkVoWpHXVb3BrYcEN4Twa55B5cA==}
     engines: {node: '>=0.10.0'}
+
+  ws@8.23.2:
+    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
+        optional: true
 
   xtend@4.0.2:
     resolution: {integrity: sha512-LKYU1iAXJXUgAXn9URjiu+MWhyUXHsvfp7mcuYm9dSUKK0/CjtrUwFAxD82/mCWbtLsGjFIad0wIsod4zrTAEQ==}
@@ -5057,6 +5096,10 @@ snapshots:
     dependencies:
       csstype: 3.2.4
 
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 26.6.11
+
   '@typescript-eslint/eslint-plugin@8.74.0(@typescript-eslint/parser@8.74.0(eslint@10.16.0(jiti@2.7.0))(typescript@6.0.3))(eslint@10.16.0(jiti@2.7.0))(typescript@6.0.3)':
     dependencies:
       '@eslint-community/regexpp': 4.12.4
@@ -6116,6 +6159,8 @@ snapshots:
   why-is-node-running@3.2.1: {}
 
   word-wrap@1.2.5: {}
+
+  ws@8.23.2: {}
 
   xtend@4.0.2: {}
 

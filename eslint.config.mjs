@@ -33,6 +33,7 @@ const EXCLUSIVE_LIBRARIES = {
   pg: ["packages/db", "packages/testing"],
   ioredis: ["packages/bus"],
   "pg-boss": ["packages/jobs"],
+  ws: ["apps/realtime", "packages/testing"],
   next: ["apps/web"],
   "better-auth": ["apps/web"],
 };

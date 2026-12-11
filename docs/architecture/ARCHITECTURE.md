@@ -109,8 +109,12 @@ It does not hold WebSocket connections and does not run background work.
 
 - **Gateway (`/ws`)**: authenticates connections by ticket, authorizes every
   subscription through `@syncspace/authz`, relays events from Redis to
-  subscribed sockets, handles typing and presence, enforces revocation on live
-  connections, heartbeats and limits.
+  subscribed sockets, handles typing and presence (M5), enforces revocation on
+  live connections, heartbeats and limits. It only reads PostgreSQL. It
+  listens on two ports: the public one (`REALTIME_PUBLIC_PORT`, default 4000)
+  serves nothing but the `/ws` upgrade; the private one (`REALTIME_PORT`,
+  default 4001) serves `/healthz`, `/readyz` and `/metrics` and is never
+  exposed to the internet.
 - **Collaboration (`/collab`)**: a Hocuspocus server. Authenticates by ticket,
   authorizes per document, loads and stores Yjs state in `document_states`,
   relays awareness, enforces read-only connections and revocation.
@@ -159,13 +163,13 @@ task (`getReindexCommands()` lists the statements).
 |---|---|---|
 | `@syncspace/contracts` | Zod schemas and inferred types for REST and realtime; error codes; permission names; limits | `zod` only |
 | `@syncspace/config` | Environment parsing and validation (Zod), one schema per process | `zod` |
-| `@syncspace/observability` | Logger (pino), OpenTelemetry setup, metric helpers, request context | `config` |
+| `@syncspace/observability` | Logger (pino), OpenTelemetry setup, metric helpers, request context, health server, client IP resolution | `config` |
 | `@syncspace/db` | Drizzle schema, migrations, client factory, transaction helper, UUIDv7 helper | `config`, `observability` |
 | `@syncspace/authz` | The policy: `can(actor, permission, resource)`; fact loaders | `contracts`, `db` |
-| `@syncspace/bus` | Redis client factory; typed publish/subscribe for topic events and control events; ticket store; presence store; rate limiter | `contracts`, `config`, `observability` |
+| `@syncspace/bus` | Redis client factory; typed publish/subscribe for topic events and control events; the reference-counted channel subscriber of a realtime instance; ticket store; presence store; rate limiter | `contracts`, `config`, `observability` |
 | `@syncspace/jobs` | pg-boss client, queue names, typed job payloads, transactional enqueue | `contracts`, `db`, `config` |
 | `@syncspace/core` | Domain services grouped by module: `identity`, `tenancy`, `messaging`, `documents`, `notifications`, `audit` | `contracts`, `db`, `authz`, `bus`, `jobs`, `observability` |
-| `@syncspace/testing` | Test database and Redis harness, factories, multi-user fixtures | any package (test-only) |
+| `@syncspace/testing` | Test database and Redis harness, factories, multi-user fixtures, the Node realtime test client and gateway process harness | any package (test-only) |
 
 ### 5.2 Allowed dependencies
 
@@ -214,7 +218,8 @@ fail lint:
 4. Only `@syncspace/db` imports `drizzle-orm` and `pg` (the test harness may
    also use `pg`, to create and drop test databases). Only `@syncspace/bus`
    imports `ioredis`. Only `@syncspace/jobs` imports `pg-boss`. Only
-   `apps/web` imports `better-auth` and `next`.
+   `apps/web` imports `better-auth` and `next`. Only `apps/realtime` imports
+   `ws` (the test harness may also use it, for the Node test client).
 5. Inside `@syncspace/core`, a module may call another module only through
    its exported service interface (`core/messaging` may call
    `core/notifications.enqueueMentionFanout`, not its tables).
@@ -552,7 +557,15 @@ one trace covers `POST message → commit → publish → gateway fan-out` and
 - `web`: `/api/health/live` (liveness), `/api/health/ready` (PostgreSQL and
   Redis). Responses carry status words only.
 - `realtime`, `worker`: `/healthz`, `/readyz` on the private port.
-  `realtime` reports not-ready while draining.
+  `realtime` reports not-ready while draining, and its readiness has a third
+  check, `subscriber`: the instance's Redis subscriber connection is up and
+  subscribed to every channel it holds.
+- `realtime` also serves `/metrics` on the private port: the gateway's
+  counters and gauges as JSON (open connections, subscriptions, events
+  delivered, closes by code, handshake failures, slow-consumer disconnects,
+  revocations by push and by sweep, head hints, sweep count and duration,
+  Redis channels, RSS). They are plain functions in `apps/realtime`; the
+  OpenTelemetry exporter of MR reads the same ones.
 
 ### 11.5 Dashboards and alerts (delivered in MR)
 
@@ -663,7 +676,7 @@ because it also moves when a pre-release is published).
 | `drizzle-orm` | 0.45.4 | Apache-2.0 | 2026-10-08 | `latest`. 1.0.0-rc.6 (2026-11-20) is on the `rc` tag. See flag F-1 |
 | `drizzle-kit` | 0.31.11 | MIT | 2026-09-21 | `latest`; pairs with `drizzle-orm` 0.45 |
 | `pg` | 8.23.1 | MIT | 2026-09-30 | PostgreSQL driver; also required by pg-boss and accepted by Better Auth |
-| `ws` | 8.23.1 | MIT | 2026-11-27 | `latest` |
+| `ws` | 8.23.2 | MIT | 2026-12-09 | `latest`. Installed in M3b, pinned exactly: the gateway in `apps/realtime` and the Node test client in `@syncspace/testing`. No native add-ons (`bufferutil` is not installed) |
 | `@tiptap/core`, `@tiptap/react`, `@tiptap/pm`, `@tiptap/starter-kit`, `@tiptap/extension-collaboration` | 3.35.2 | MIT | 2026-12-07 | `latest`. Version-locked to each other |
 | `@tiptap/y-tiptap` | 3.3.2 | MIT | 2026-12-07 | Yjs ↔ ProseMirror binding required by `@tiptap/extension-collaboration` 3.x. See flag F-3 |
 | `yjs` | 13.6.33 | MIT | 2026-09-23 | `latest`. 14.0 is beta; Tiptap and Hocuspocus require `^13` |
@@ -701,6 +714,7 @@ Development tooling added in M1a (each checked with `npm view` on 2026-12-07):
 | `postcss` | 8.5.34 | MIT | 2026-11-27 | Required by the Tailwind plugin |
 | `@types/node` | 24.19.4 | MIT | 2026-11-25 | Node 24 types |
 | `@types/pg` | 8.23.1 | MIT | 2026-08-17 | Types for `pg` |
+| `@types/ws` | 8.18.2 | MIT | 2026-09-29 | Types for `ws` (M3b). Development only |
 | `@types/react` | 19.3.3 | MIT | 2026-11-25 | React types |
 | `@types/react-dom` | 19.3.0 | MIT | 2026-09-09 | React DOM types |
 | `@axe-core/playwright` | 4.14.1 | MPL-2.0 | 2026-11-24 | Accessibility checks in the E2E suite (M1b; brings `axe-core` 4.14.1, MPL-2.0). Development only, never shipped |
@@ -710,8 +724,9 @@ Installed in M1a from §15.1 and the table above: `next`, `react`,
 `drizzle-kit`, `pg`, `ioredis`, `pg-boss`, `uuid`, `vitest`,
 `@playwright/test`, `pino`. Installed in M1b: `better-auth` (and `zod` as a
 direct dependency of `apps/web`, same version), `radix-ui`, the three
-`@fontsource-variable` fonts and `@axe-core/playwright`. Not yet installed: `ws`,
-Tiptap, Yjs, Hocuspocus, `@opentelemetry/api`.
+`@fontsource-variable` fonts and `@axe-core/playwright`. Installed in M3b:
+`ws` and `@types/ws`. Not yet installed: Tiptap, Yjs, Hocuspocus,
+`@opentelemetry/api`.
 
 Container images used by Compose, CI and the Dockerfile: `postgres:18.1`,
 `redis:8.4-alpine`, `valkey/valkey:8.1-alpine`, `node:24.22.3-slim`.

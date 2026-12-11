@@ -15,6 +15,12 @@
     },
     {
       "path": "../jobs"
+    },
+    {
+      "path": "../contracts"
+    },
+    {
+      "path": "../bus"
     }
   ]
 }

@@ -11,12 +11,18 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
+    "@syncspace/authz": "workspace:*",
+    "@syncspace/bus": "workspace:*",
     "@syncspace/config": "workspace:*",
-    "@syncspace/observability": "workspace:*",
+    "@syncspace/contracts": "workspace:*",
     "@syncspace/db": "workspace:*",
-    "@syncspace/bus": "workspace:*"
+    "@syncspace/observability": "workspace:*",
+    "ws": "8.23.2"
   },
   "devDependencies": {
-    "@syncspace/testing": "workspace:*"
+    "@syncspace/core": "workspace:*",
+    "@syncspace/jobs": "workspace:*",
+    "@syncspace/testing": "workspace:*",
+    "@types/ws": "8.18.2"
   }
 }

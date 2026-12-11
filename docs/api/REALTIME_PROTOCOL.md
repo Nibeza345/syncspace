@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M3–M5) |
-| Version | Protocol version 1 · document 1.1 (2026-12-11) — M3a: §6.5 publishing implemented in `web` |
+| Version | Protocol version 1 · document 1.2 (2026-12-11) — M3b: the gateway of §1–§11 and §13–§15 is implemented; adds `conversation.head` (§6.2, §9), `reason` on `session.revoked` (§9) and the clarifications listed in §17 |
 | Related | [ADR 0007](../adr/0007-ws-gateway-and-event-envelope.md) · [ADR 0008](../adr/0008-realtime-connection-tickets.md) · [ADR 0009](../adr/0009-message-ordering.md) · [ADR 0010](../adr/0010-collaborative-documents.md) · [API](API.md) |
 
 ## 1. Overview
@@ -54,7 +54,7 @@ sequenceDiagram
     W->>R: SET rt:ticket:{sha256(ticket)} {userId, sessionId, audience, documentId?} EX 30
     W-->>B: 201 { ticket, expiresAt, url }
     B->>G: WebSocket upgrade to url (Origin header)
-    G->>G: check Origin against allowlist
+    G->>G: check Origin is the web app's origin
     G-->>B: 101 Switching Protocols
     B->>G: hello { ticket, ... }
     G->>R: GETDEL rt:ticket:{sha256(ticket)}
@@ -69,7 +69,7 @@ sequenceDiagram
 | Storage | Redis key `rt:ticket:{sha256 hex}`, value `{ userId, sessionId, audience, documentId?, issuedAt }`. Only the hash is stored |
 | Lifetime | 30 seconds |
 | Use | Single use: redeemed with `GETDEL`, which is atomic. A second presentation fails |
-| Audience | `gateway` or `collab`. A `collab` ticket is bound to one `documentId` |
+| Audience | `gateway` or `collab`. A `collab` ticket is bound to one `documentId`. Until the collaboration server exists (M4) the endpoint issues only `gateway` tickets (`collab` is `422`) and the gateway refuses any other audience with `4001` |
 | Binding | The ticket carries the session ID; the connection dies with that session (§9) |
 | Transport | Sent in the first frame after the upgrade, never in the URL or a header that proxies log |
 | Issuance limit | 30 per minute per user (`ticket` class) |
@@ -80,13 +80,19 @@ connection can be made; existing durable data is unaffected.
 ## 3. Handshake (`/ws`)
 
 1. The client obtains a `gateway` ticket and opens the WebSocket.
-2. The gateway rejects the upgrade with HTTP 403 if `Origin` is not in the
-   allowlist, and with 503 while draining.
+2. The gateway rejects the upgrade with HTTP 403 unless `Origin` is exactly
+   the web app's origin (`APP_ORIGIN`; a missing `Origin` is refused too),
+   with 503 while draining, with 429 over the connection-attempt limit (§11)
+   and with 404 for any path other than `/ws`.
 3. The client must send `hello` within **5 seconds**. Any other first frame,
    or silence, closes the socket (`4002`).
-4. The gateway redeems the ticket, loads the session, picks the protocol
-   version and replies `welcome`. The connection is subscribed to
-   `user:{userId}`.
+4. The gateway picks the protocol version (no common version: `error`
+   `UNSUPPORTED_VERSION` and close `4005`, with the ticket left unspent),
+   redeems the ticket (unknown, expired, already used or not of the
+   `gateway` audience: close `4001`), loads the session row (missing,
+   expired or not the ticket's user: close `4003`) and replies `welcome`.
+   The connection is subscribed to `user:{userId}`. If Redis or PostgreSQL
+   cannot be reached during these steps the socket closes with `1011`.
 5. The client sends `subscribe` for the active workspace and for the
    conversations it is a member of (from
    `GET /api/v1/workspaces/{workspaceId}/conversations`).
@@ -130,21 +136,33 @@ on `/ws`.
 | `seq` | integer | absent | on durable conversation events | The conversation's `last_sequence` value assigned to this change |
 | `d` | object | required (may be `{}`) | required | Payload |
 
-Maximum frame size is 16 KiB in both directions; a larger client frame closes
-the connection (`4009`). Unknown `t` from a client yields `error`
-`UNKNOWN_EVENT`; clients must silently ignore unknown `t` and unknown
-properties from the server.
+Maximum size of a client frame is 16 KiB (`limits.maxFrameBytes` in
+`welcome`); a larger one closes the connection (`4009`). The WebSocket
+library refuses it from the frame header, before the payload is read, so it
+never reaches the JSON parser. Server frames are not subject to this limit:
+they are bounded by the resources they carry (a message event holds one
+message of at most 4,000 characters, which can exceed 16 KiB once escaped).
+Unknown `t` from a client yields `error` `UNKNOWN_EVENT`; clients must
+silently ignore unknown `t` and unknown properties from the server. Topic
+names are compared in lowercase and echoed in that form.
 
 ## 5. Client → server events
 
 Every client event is answered by exactly one `ack` or one `error` carrying
-`re`, except `ping` (answered by `pong`).
+`re`, except `ping` (answered by `pong`). Two errors carry no `re`, because
+the frame was not read far enough to know its `id`: `INVALID_FRAME` for a
+frame that is not JSON, and `RATE_LIMITED` (a refused frame is not parsed).
+
+`typing.start`, `typing.stop` and `presence.set` arrive with M5. Until then
+the gateway answers them with `error` `UNKNOWN_EVENT`, sends no
+`presence.snapshot` and writes no presence entry; `ping` only keeps the
+connection alive.
 
 | `t` | Payload `d` | Ack payload | Behaviour |
 |---|---|---|---|
 | `hello` | `{ "ticket", "protocolVersions": [1], "clientId", "client"? }` | — (`welcome` instead) | §3. Allowed once, first |
-| `subscribe` | `{ "topics": ["workspace:<id>", "conversation:<id>"] }` — 1–200 topics | `{ "results": [ { "topic", "ok": true, "lastSequence"?: 418 } , { "topic", "ok": false, "code": "NOT_FOUND" } ] }` | Each topic is authorized separately (`realtime.subscribe.workspace`, `realtime.subscribe.conversation`). `lastSequence` (conversations only) is the head at subscribe time; a client that is behind runs resync (§10). Subscribing to a workspace triggers a `presence.snapshot`. Re-subscribing to a held topic re-authorizes and succeeds idempotently |
-| `unsubscribe` | `{ "topics": ["…"] }` | `{}` | Unknown topics are ignored |
+| `subscribe` | `{ "topics": ["workspace:<id>", "conversation:<id>"] }` — 1–200 topics | `{ "results": [ { "topic", "ok": true, "lastSequence"?: 418 } , { "topic", "ok": false, "code": "NOT_FOUND" } ] }` | Each topic is authorized separately (`realtime.subscribe.workspace`, `realtime.subscribe.conversation`). `lastSequence` (conversations only) is the head at subscribe time; a client that is behind runs resync (§10), and a `conversation.head` follows the ack for each conversation whose head is past zero (§9). Subscribing to a workspace triggers a `presence.snapshot` (M5). Re-subscribing to a held topic re-authorizes and succeeds idempotently; if it no longer passes, the result is `NOT_FOUND` and a `subscription.revoked` is sent. `user:` topics are never needed: the caller's own answers `ok`, anyone else's `NOT_FOUND` |
+| `unsubscribe` | `{ "topics": ["…"] }` — 1–200 names | `{}` | Unknown topics are ignored; the user topic cannot be unsubscribed |
 | `typing.start` | `{ "conversationId": "uuid" }` | `{}` | Requires an active subscription to the conversation. Broadcasts `typing` (`active: true`) to other subscribers. Clients resend every 3 s while typing. Dropped silently if sent more than once per 2 s |
 | `typing.stop` | `{ "conversationId": "uuid" }` | `{}` | Broadcasts `typing` (`active: false`). Optional: indicators expire by themselves |
 | `presence.set` | `{ "status": "active" }` or `"away"` | `{}` | Per-connection status. Clients send `away` after 5 minutes without input or when the tab is hidden |
@@ -177,6 +195,7 @@ applying an event is an upsert.
 | `conversation.member_added` | — | `{ "conversationId", "user": User }` | Someone joins or is added |
 | `conversation.member_removed` | — | `{ "conversationId", "userId" }` | Someone leaves or is removed |
 | `conversation.deleted` | — | `{ "conversationId" }` | Followed by `subscription.revoked` |
+| `conversation.head` | — | `{ "conversationId", "lastSequence": 418 }` | Sent by the gateway to one connection, never published: the conversation's head in PostgreSQL is past the highest `seq` this connection has been sent (§9). The client runs resync (§10.3) if `lastSequence` is ahead of its `localSeq`, and otherwise ignores it |
 | `typing` | — | `{ "conversationId", "userId", "active": true, "expiresAt": "…" }` | Ephemeral. `expiresAt` is 6 s after the last `typing.start`. Never sent back to the typing connection |
 
 `Message`, `Conversation` and `User` are the shapes in [API.md](API.md) §2.
@@ -195,9 +214,16 @@ applying an event is an upsert.
 | `channel.removed` | `{ "conversationId" }` | A public channel is deleted or made private |
 | `workspace.updated` | `{ "workspace": Workspace }` | Rename |
 
-Guests subscribed to a workspace topic receive only `workspace.updated`,
-`member.removed` for themselves and presence/member events about users visible
-to them (`member.list` rule); the gateway filters per connection.
+Guests subscribed to a workspace topic receive only `workspace.updated` and
+the `member.joined`, `member.updated` and `member.removed` events about
+themselves; the gateway filters per connection. Whether a connection is
+filtered is the policy's answer (the restricted member list of
+`member.list`), read on subscribe and on every revalidation. Events about
+the other people a guest can see (those who share a conversation with them)
+are not relayed: deciding that per event would cost a query per event per
+guest, so a guest's client learns of them from `conversation.member_added`
+and `conversation.member_removed` on the conversations it holds, and from
+refetching the member list. Presence events (M5) follow the same rule.
 
 ### 6.4 User topic (`user:{id}`)
 
@@ -240,7 +266,20 @@ after it (at most 500; clients that are further behind resync, §10.3).
 Subscribers ignore a `seq` they already have (§14). Unsequenced events are
 not re-published; clients recover them by refetching on reconnect, and the
 60 s sweep re-checks access. Private channels never appear on a workspace
-topic. `session.revoked` is published from M3b, with the gateway.
+topic.
+
+A publish that is lost without failing (the process dies between `COMMIT`
+and `PUBLISH`, or Redis drops the message) queues no job. The gateway's
+sweep finds it: it compares each subscribed conversation's `last_sequence`
+with what the connection was sent and sends `conversation.head` (§9).
+
+`session.revoked` is published by the auth front door of `web`. Before a
+request that can end sessions (sign-out, revoke one session, revoke the
+other sessions, change password) it reads the IDs of the user's sessions;
+after a successful response it reads them again and publishes one
+`session.revoked { sessionId, reason }` for each that is gone. A password
+change ends every session of the user, the caller's included (Better Auth
+issues the caller a new one), with `reason: "password_changed"`.
 
 ## 7. Acknowledgement and error semantics
 
@@ -255,14 +294,14 @@ topic. `session.revoked` is published from M3b, with the gateway.
 
 | `code` | `retryable` | Meaning | Connection |
 |---|---|---|---|
-| `INVALID_FRAME` | no | Not JSON, or fails the envelope or payload schema | Stays open; third occurrence in 60 s closes `4000` |
+| `INVALID_FRAME` | no | Not JSON, fails the envelope or payload schema, carries a `v` other than the negotiated one, or is a second `hello` | Stays open; third occurrence in 60 s closes `4000`. A binary frame closes `4000` at once |
 | `UNKNOWN_EVENT` | no | Unknown `t` | Stays open |
 | `UNSUPPORTED_VERSION` | no | No common protocol version | Closes `4005` |
 | `NOT_FOUND` | no | Topic does not exist or is outside the user's view | Stays open |
-| `FORBIDDEN` | no | Visible but not permitted | Stays open |
-| `NOT_SUBSCRIBED` | no | Typing sent for a conversation without a subscription | Stays open |
-| `LIMIT_REACHED` | no | Subscription limit exceeded | Stays open |
-| `RATE_LIMITED` | yes | Frame rate exceeded; `d.retryAfterMs` set | Stays open; persistent abuse closes `4008` |
+| `FORBIDDEN` | no | Visible but not permitted (not used by any M3 event) | Stays open |
+| `NOT_SUBSCRIBED` | no | Typing sent for a conversation without a subscription (M5) | Stays open |
+| `LIMIT_REACHED` | no | The `subscribe` frame would take the connection past its subscription limit; nothing in it is subscribed | Stays open |
+| `RATE_LIMITED` | yes | Frame rate exceeded; `d.retryAfterMs` set; no `re` | Stays open; the third violation in 60 s closes `4008` |
 | `INTERNAL` | yes | Unexpected server error | Stays open |
 
 Close codes:
@@ -271,11 +310,11 @@ Close codes:
 |---|---|---|
 | `1000` | Normal closure by the client | None |
 | `1001` | Server going away (deploy, drain) | Reconnect after `reconnectAfterMs` + jitter |
-| `1011` | Server error | Reconnect with backoff |
+| `1011` | Server error, including Redis or PostgreSQL unreachable during the handshake | Reconnect with backoff |
 | `4000` | Protocol error | Reconnect with backoff; report to telemetry |
 | `4001` | Ticket invalid, expired or already used | Fetch a new ticket and reconnect once; if the ticket request returns 401, go to sign-in |
 | `4002` | `hello` not received in time | Reconnect with backoff |
-| `4003` | Session revoked or expired | Do not reconnect; go to sign-in |
+| `4003` | Session revoked or expired | Request a new ticket once. `401`: the session is gone, go to sign-in. `201`: this browser has a newer session (it changed the password itself, which replaces the session), so reconnect with that ticket |
 | `4004` | Heartbeat timeout | Reconnect immediately |
 | `4005` | Unsupported protocol version | Do not reconnect; prompt a page reload |
 | `4008` | Rate limit abuse | Reconnect after 30 s |
@@ -292,15 +331,28 @@ Close codes:
 - Independently, the server sends a WebSocket protocol-level ping every 30 s
   and terminates sockets that miss two pongs, which catches half-open TCP
   connections.
-- Each received `ping` refreshes the connection's presence entry in Redis
+- From M5, each received `ping` refreshes the connection's presence entry in Redis
   (TTL 60 s). If an instance crashes, its connections' entries simply expire;
   a sweeper on every instance removes expired entries every 15 s and emits
   `presence.changed` for users whose aggregate status changed.
-- On close, the gateway synchronously removes the connection's subscriptions,
-  typing state and presence entry.
-- On graceful shutdown the instance stops accepting upgrades, sends
-  `server.draining` to all connections, waits up to 10 s, then closes them
-  with `1001`. Jittered reconnect delays prevent a thundering herd.
+- On close, the gateway synchronously removes the connection's subscriptions
+  (and, from M5, its typing state and presence entry). The instance
+  unsubscribes from a Redis channel when its last local subscriber is gone.
+- On graceful shutdown the instance reports not-ready, stops accepting
+  upgrades (503), sends `server.draining` to all connections, waits up to
+  10 s for them to leave, then closes whoever is left (unfinished
+  handshakes included) with `1001` and exits 0. Events are still delivered
+  during the wait. The wait is never longer than the process's shutdown
+  budget minus 2 s (`SHUTDOWN_TIMEOUT_MS`). Jittered reconnect delays
+  prevent a thundering herd.
+- **Redis connection loss.** Each instance holds one Redis connection in
+  subscriber mode for all its sockets, subscribed to a channel only while a
+  local connection holds the topic. If that connection drops, client sockets
+  stay open, the instance reports not-ready (`/readyz` check `subscriber`)
+  and new handshakes close with `1011`. On reconnect it resubscribes every
+  held channel and immediately revalidates every connection (§9), which
+  revokes what was revoked meanwhile and sends `conversation.head` for every
+  conversation that moved.
 
 ### Presence model
 
@@ -321,7 +373,14 @@ as it lives.
 **On subscribe**: the gateway calls `@syncspace/authz` with facts read from
 PostgreSQL for every topic in the frame. Nothing from the client other than
 the topic ID is trusted. A workspace ID or conversation ID from another tenant
-yields `NOT_FOUND`.
+yields `NOT_FOUND`, as does every other refusal: a client cannot tell a topic
+that does not exist from one it may not see. The facts for all topics of a
+frame come from one statement per topic kind. The order is: authorize;
+subscribe at Redis and record the subscription; then read the facts once
+more. A change committed before that second read is seen by it, and one
+committed after it is published after the subscription existed, so neither a
+revocation nor a message can fall between the head reported in the ack and
+the first event delivered.
 
 **Push revocation**: whenever `web` commits a change that can reduce access,
 it publishes a control event on the Redis channel `rt:control` after the
@@ -329,26 +388,55 @@ commit. Every `realtime` instance applies it to its local connections:
 
 | Control event | Published when | Gateway action | Collaboration server action |
 |---|---|---|---|
-| `session.revoked { sessionId }` | Sign-out, session revocation, password change | Send `session.expired`, close `4003` | Close the session's document connections |
-| `workspace.access_revoked { workspaceId, userId }` | Member removed or left; organization member removed | Drop the user's subscriptions to the workspace and its conversations; send `subscription.revoked` for each and `workspace.access_revoked`; clear presence | Close the user's connections to documents of that workspace |
-| `workspace.revoked_all { workspaceId }` | Workspace or organization soft-deleted | Same, for every user | Close all connections to its documents |
-| `workspace.role_changed { workspaceId, userId }` | Role change | Re-authorize the user's subscriptions in that workspace; revoke those that now fail; send `workspace.role_changed` | Re-authorize the user's document connections; close or switch to read-only |
-| `conversation.access_revoked { conversationId, userId }` | Removed from or left a conversation | Drop the subscription; send `subscription.revoked` and `conversation.left` | — |
-| `conversation.revoked_all { conversationId }` | Conversation soft-deleted | Send `conversation.deleted` and `subscription.revoked` to all subscribers | — |
+| `session.revoked { sessionId, reason }` — `revoked` or `password_changed` | Sign-out, session revocation, password change (§6.5) | Send `session.expired` with that reason, close `4003` | Close the session's document connections |
+| `workspace.access_revoked { workspaceId, userId }` | Member removed or left; organization member removed | Drop the user's subscriptions to the workspace and its conversations; send `subscription.revoked` (`workspace_access_revoked`) for each; clear presence (M5) | Close the user's connections to documents of that workspace |
+| `workspace.revoked_all { workspaceId }` | Workspace or organization soft-deleted | Same, for every user, with reason `workspace_deleted` | Close all connections to its documents |
+| `workspace.role_changed { workspaceId, userId }` | Role change | Re-authorize the user's subscriptions in that workspace now (one revalidation of each of the user's connections that holds a topic of the workspace); revoke those that now fail; apply the guest filter of §6.3 from then on | Re-authorize the user's document connections; close or switch to read-only |
+| `conversation.access_revoked { conversationId, userId }` | Removed from or left a conversation | Drop the subscription; send `subscription.revoked` (`membership_removed`) | — |
+| `conversation.revoked_all { conversationId }` | Conversation soft-deleted | Send `subscription.revoked` (`conversation_deleted`) to all subscribers | — |
 | `document.access_changed { documentId, userId? }` | Grant changed or removed, `workspace_access` lowered, document deleted (`userId` absent means everyone) | Send `document.access_changed` on the user topic | Re-authorize: close with "access revoked", or switch the connection to read-only |
+
+The topic events that accompany a revocation (`workspace.access_revoked`,
+`workspace.role_changed` and `conversation.left` on the user topic,
+`conversation.deleted` on the conversation topic) are published by `web`
+with the change (§6.5) and relayed like any other event; the gateway
+originates only `subscription.revoked` and `session.expired`. After a
+`subscription.revoked` nothing further is delivered for that topic.
 
 **Pull revalidation (safety net)**: Redis pub/sub is at-most-once, so a
 control event can be lost. Every instance therefore re-validates each
-connection every **60 seconds**, staggered: the session still exists and is
+connection every **60 seconds**, staggered (the first run of a connection is
+at a random point of the interval): the session still exists and is
 unexpired; each subscription and document connection still passes the policy.
-Failures are handled exactly like the corresponding control event. This bounds
-the worst-case revocation delay at 60 s (NFR-013).
+Failures are handled exactly like the corresponding control event
+(`membership_removed` for a conversation, `workspace_access_revoked` for a
+workspace). This bounds the worst-case revocation delay at 60 s (NFR-013).
+
+One revalidation is **at most three statements, whatever the number of
+subscriptions**: the session row; one set-based statement over every
+subscribed workspace (the caller's workspace and organization roles); one
+set-based statement over every subscribed conversation (its workspace, kind,
+visibility, the caller's role and membership, and `last_sequence`). A
+statement is skipped when the connection holds no topic of its kind. The
+decisions are made by `@syncspace/authz` from those rows. If PostgreSQL
+cannot be reached nothing is decided and the next run retries.
+
+**Head hints**: the gateway keeps, per subscription to a conversation, the
+highest sequence that connection has been sent (as an event's `seq`, or as a
+hint). After a subscribe, and on every revalidation, it compares that with
+the conversation's `last_sequence` from the same statement; if the database
+is ahead it sends `conversation.head { conversationId, lastSequence }`
+(§6.2) once for that head. This is what repairs a publish that was lost
+without an error, for which no republish job exists (§6.5): the client
+learns of the change within one revalidation interval and fetches it with
+the sync endpoint (§10.3). A hint is advisory and carries no data.
 
 **Fan-out filtering**: before delivering a conversation event the gateway only
 checks local subscription state, which the two mechanisms above keep correct.
 
-**Session expiry**: at `sessionExpiresAt` the gateway re-reads the session; if
-it was not extended, it sends `session.expired` and closes `4003`.
+**Session expiry**: at `sessionExpiresAt` the gateway revalidates the
+connection, whatever the interval; if the session was not extended, it sends
+`session.expired` (`expired`) and closes `4003`.
 
 Target: p95 ≤ 2 s from commit to the last event delivered to the revoked user.
 
@@ -379,8 +467,8 @@ applied contiguously.
 
 ### 10.3 Resync
 
-Resync is triggered by: a gap; a `subscribe` ack whose `lastSequence` is ahead
-of `localSeq`; reconnect; the tab becoming visible after more than 30 s
+Resync is triggered by: a gap; a `subscribe` ack or a `conversation.head`
+whose `lastSequence` is ahead of `localSeq`; reconnect; the tab becoming visible after more than 30 s
 hidden; and an HTTP send response whose `sequence` is ahead of
 `localSeq + 1`.
 
@@ -419,15 +507,22 @@ by `presence.snapshot`.
 
 | Limit | Value | On violation |
 |---|---|---|
-| Frame size | 16 KiB | Close `4009` |
-| Client frames | 30 per 10 s per connection (token bucket) | `error RATE_LIMITED`; 3 violations in 60 s close `4008` |
+| Client frame size | 16 KiB | Close `4009`, before the frame is parsed |
+| Client frames | 30 per 10 s per connection (token bucket; `hello` is not counted) | `error RATE_LIMITED` and the frame is not parsed; the third violation in 60 s closes `4008` |
 | `typing.start` | 1 per 2 s per conversation per connection | Dropped silently |
 | Topics per `subscribe` frame | 200 | `error INVALID_FRAME` |
-| Subscriptions per connection | 500 | `error LIMIT_REACHED` |
-| Connections per user | 10 | The oldest is closed with `4011` |
-| Connection attempts | 20 upgrades per minute per IP | HTTP 429 on upgrade |
+| Subscriptions per connection | 500, not counting the automatic user topic | `error LIMIT_REACHED` for the whole frame |
+| Connections per user | 10 per gateway instance | The oldest on that instance is closed with `4011` |
+| Connection attempts | 20 upgrades per minute per IP (shared across instances through Redis; in-memory per instance if Redis is down) | HTTP 429 on upgrade, with `Retry-After` |
 | Time to `hello` | 5 s | Close `4002` |
 | Send buffer per connection | 1 MiB of unsent data | Connection terminated (slow consumer); the client reconnects and resyncs |
+
+The connection cap is counted per instance because instances share nothing
+but Redis pub/sub (ADR 0011) and the MVP runs one instance; with several
+instances behind a load balancer a user could hold up to 10 connections on
+each. The client IP is taken from the last `X-Forwarded-For` entry when the
+gateway runs behind the trusted proxy (`TRUST_PROXY`), otherwise from the
+socket.
 
 ## 12. Collaboration socket (`/collab`)
 
@@ -466,8 +561,12 @@ it controls.
 - **Typing**: per user per conversation. If two tabs type, others see one
   indicator.
 - **Sign-out** in one tab revokes the session; every tab's socket closes with
-  `4003` and the UI returns to sign-in.
-- **Connection cap**: the eleventh connection closes the oldest with `4011`.
+  `4003`, the ticket request that follows answers `401` and the UI returns to
+  sign-in. After a **password change** every socket of the user closes with
+  `4003` (`password_changed`); the browser that made the change has a new
+  session, gets a ticket and reconnects, every other one goes to sign-in.
+- **Connection cap**: the eleventh connection on an instance closes the
+  oldest with `4011`.
 
 ## 14. Duplicate handling
 
@@ -504,10 +603,34 @@ it controls.
 | `sessions` | Validate the session behind a ticket; expiry and revocation sweep |
 | `users` | Name for awareness and event payloads |
 | `workspaces`, `workspace_members` | Authorize workspace subscriptions; role for policy decisions |
-| `conversations`, `conversation_members` | Authorize conversation subscriptions; `last_sequence` in the subscribe ack |
+| `organizations`, `organization_members` | A soft-deleted organization hides its workspaces; the organization role is a policy fact for workspace topics |
+| `conversations`, `conversation_members` | Authorize conversation subscriptions; `last_sequence` in the subscribe ack and for head hints |
 | `documents`, `document_members` | Authorize document connections |
 | `document_states` | Load and store Yjs state |
 | `document_snapshots` | Written by the internal restore endpoint (`pre_restore`) |
 
 The gateway never writes to `messages`, `message_mentions`, `notifications` or
 `audit_log`; those are written by `web` and `worker`, whose events it relays.
+The messaging gateway writes to no table at all: every statement it issues
+is a `SELECT`.
+
+## 17. Changes in document 1.2 (M3b)
+
+What implementing the gateway added to or corrected in this document. None
+of it changes `v`: the additions are compatible changes in the sense of §15.
+
+| Section | Change | Reason |
+|---|---|---|
+| §6.2, §9, §10.3 | New event `conversation.head` and the head-hint rule | A publish lost without an error left clients stale until their next reconnect or focus; the sweep already reads each conversation row, so the head costs nothing more |
+| §9, §6.5 | `session.revoked` carries `reason`; how `web` finds the sessions a request ended | `session.expired` has a `password_changed` reason the gateway could not otherwise know. Better Auth's password change deletes every session and issues a new one, so the sessions are found by reading the rows before and after |
+| §7, §13 | Close `4003`: request a ticket once before going to sign-in | The tab that changed the password holds a valid new session; "do not reconnect" would have signed it out of realtime |
+| §4, §11 | The 16 KiB limit applies to client frames only | A message event with a 4,000-character body can exceed 16 KiB; the previous text ("both directions") could not be honoured |
+| §5 | `typing.*` and `presence.set` are `UNKNOWN_EVENT` until M5; no presence entries | Presence and typing are M5 scope |
+| §6.3 | Guests receive membership events about themselves only | Relaying events about "users visible to them" needs a query per event per guest |
+| §9 | The gateway originates only `subscription.revoked` and `session.expired`; the accompanying topic events come from `web` | That is what M3a publishes (§6.5); the table read as if the gateway sent them |
+| §9 | The subscribe order (authorize, subscribe, re-read) and the three-statement bound of a revalidation | Stated so that they can be tested (ROADMAP M3 criterion 18) |
+| §3, §7 | Upgrade answers 404 and 429; `1011` when a store is unreachable during the handshake; the version is negotiated before the ticket is spent | Not stated before |
+| §5, §7, §11 | `RATE_LIMITED` and non-JSON `INVALID_FRAME` carry no `re`; `LIMIT_REACHED` refuses the whole frame; the user topic is not counted | A refused frame is not parsed |
+| §8 | Drain wait bounded by the shutdown budget; behaviour on Redis connection loss | Not stated before |
+| §11 | The per-user connection cap is per instance | Instances share only Redis pub/sub (ADR 0011) |
+| §16 | `organizations` and `organization_members` are read | Workspace policy facts include the organization role and its soft-deletion |

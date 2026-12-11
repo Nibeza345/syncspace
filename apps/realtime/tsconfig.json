@@ -18,6 +18,12 @@
     },
     {
       "path": "../../packages/bus"
+    },
+    {
+      "path": "../../packages/contracts"
+    },
+    {
+      "path": "../../packages/authz"
     }
   ]
 }

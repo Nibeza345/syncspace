@@ -37,7 +37,9 @@ async function start(overrides: Record<string, string> = {}) {
     LOG_LEVEL: "info",
     DATABASE_URL: database.appUrl,
     REDIS_URL: getTestEnv().redisUrl,
+    APP_ORIGIN: "http://app.example.test",
     REALTIME_PORT: String(port),
+    REALTIME_PUBLIC_PORT: String(await getFreePort()),
     SHUTDOWN_TIMEOUT_MS: String(SHUTDOWN_TIMEOUT_MS),
     ...overrides,
   });
@@ -68,7 +70,10 @@ describe("realtime process", () => {
     const ready = await waitForStatus(`${proc.url}/readyz`, 200);
     expect(ready.status).toBe(200);
     expect(ready.headers.get("cache-control")).toBe("no-store");
-    expect(await ready.json()).toEqual({ status: "ok", checks: { postgres: "ok", redis: "ok" } });
+    expect(await ready.json()).toEqual({
+      status: "ok",
+      checks: { postgres: "ok", redis: "ok", subscriber: "ok" },
+    });
 
     expect((await fetch(`${proc.url}/anything-else`)).status).toBe(404);
   });
@@ -87,7 +92,10 @@ describe("realtime process", () => {
     const proc = await start({ REDIS_URL: UNREACHABLE.redisUrl });
     const ready = await waitForStatus(`${proc.url}/readyz`, 503);
     expect(ready.status).toBe(503);
-    expect(await ready.json()).toMatchObject({ status: "unavailable", checks: { redis: "fail" } });
+    expect(await ready.json()).toMatchObject({
+      status: "unavailable",
+      checks: { redis: "fail", subscriber: "fail" },
+    });
   });
 
   it("shuts down gracefully with exit code 0 within the timeout and logs it", async () => {
@@ -107,7 +115,11 @@ describe("realtime process", () => {
   });
 
   it("refuses to start with invalid configuration and says why", async () => {
-    const proc = spawnProcess(ENTRY, { DATABASE_URL: database.appUrl, REDIS_URL: "" });
+    const proc = spawnProcess(ENTRY, {
+      DATABASE_URL: database.appUrl,
+      REDIS_URL: "",
+      APP_ORIGIN: "http://app.example.test",
+    });
     running.push(proc);
     expect(await proc.exited).toBe(1);
     expect(proc.output()).toContain("[realtime] Invalid configuration:");
