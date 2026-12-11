@@ -81,10 +81,12 @@ CMD ["node", "server/main.ts"]
 
 # ---- realtime -------------------------------------------------------------
 FROM runtime AS realtime
+# 4000: the public WebSocket gateway (/ws). 4001: health and metrics, private.
 ENV BIND_HOST=0.0.0.0 \
-    REALTIME_PORT=4001
+    REALTIME_PORT=4001 \
+    REALTIME_PUBLIC_PORT=4000
 COPY --from=build-services --chown=node:node /out/realtime ./
-EXPOSE 4001
+EXPOSE 4000 4001
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:4001/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
 CMD ["node", "dist/index.js"]

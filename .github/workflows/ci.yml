@@ -138,6 +138,96 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # ROADMAP M3 criterion 15 (NFR-006): one gateway process holds 2,000 idle,
+  # authenticated connections under 1.5 GB RSS. CI only: never run at this
+  # size on a development machine.
+  load-probe:
+    name: Realtime load probe (2,000 idle connections)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.1
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-only-superuser
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready --username postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      cache:
+        image: redis:8.4-alpine
+        ports:
+          - 127.0.0.1:6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Create database roles (same script as the Compose stack)
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker cp infra/docker/postgres/init-roles.sh "$POSTGRES_CONTAINER":/tmp/init-roles.sh
+          docker exec \
+            -e SYNCSPACE_OWNER_PASSWORD -e SYNCSPACE_APP_PASSWORD -e SYNCSPACE_OWNER_CREATEDB=true \
+            "$POSTGRES_CONTAINER" sh /tmp/init-roles.sh
+      - run: pnpm db:migrate
+      - run: pnpm build:packages
+      # One gateway process with the production timings. TRUST_PROXY lets the
+      # probe give each connection its own client IP, as a load balancer would.
+      # The open-file limit is raised to the hard limit: 2,000 sockets on each
+      # side exceed the default soft limit of 1,024.
+      - name: Start one gateway
+        env:
+          NODE_ENV: production
+          LOG_LEVEL: info
+          TRUST_PROXY: "true"
+        run: |
+          ulimit -n "$(ulimit -Hn)"
+          nohup node apps/realtime/dist/index.js > gateway.log 2>&1 &
+          echo $! > gateway.pid
+          node scripts/container-smoke.mjs ready http://127.0.0.1:4001/readyz
+      # Held for 75 s: longer than the 60 s revalidation interval, so every
+      # connection has been swept at least once when the memory is read.
+      - name: Open 2,000 authenticated idle connections and read the gateway's RSS
+        # `shell: bash` runs with pipefail, so a failed probe fails the step.
+        shell: bash
+        run: |
+          ulimit -n "$(ulimit -Hn)"
+          node packages/testing/dist/realtime-probe.js \
+            --url ws://127.0.0.1:4000/ws --private http://127.0.0.1:4001 \
+            --origin "${{ env.APP_ORIGIN }}" --connections 2000 --per-user 10 \
+            --hold-ms 75000 --max-rss-mb 1536 --spread-ips | tee probe.log
+          result="$(grep '^REALTIME_PROBE ' probe.log | cut -d' ' -f2-)"
+          echo "::notice title=Realtime load probe::${result}"
+          {
+            echo "### Realtime load probe"
+            echo '```json'
+            echo "${result}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Gateway shuts down cleanly on SIGTERM
+        run: |
+          kill -TERM "$(cat gateway.pid)"
+          tail --pid="$(cat gateway.pid)" -f /dev/null
+          grep -q '"msg":"shutdown complete"' gateway.log || { echo "no clean shutdown"; exit 1; }
+      - name: Gateway log
+        if: always()
+        run: tail -n 100 gateway.log || true
+
   images:
     name: Container image (${{ matrix.target }})
     runs-on: ubuntu-24.04
@@ -218,6 +308,16 @@ jobs:
       - name: Sign-up, /api/v1/me and sign-out against the container
         if: matrix.target == 'web'
         run: node scripts/container-smoke.mjs web "${{ env.APP_ORIGIN }}"
+      # The gateway in the container: a foreign Origin is refused, and twelve
+      # connections authenticate with real tickets and stay open. Twelve,
+      # because the container sees one client IP (20 upgrades per minute).
+      - name: WebSocket handshake against the container
+        if: matrix.target == 'realtime'
+        run: |
+          pnpm build:packages
+          node packages/testing/dist/realtime-probe.js \
+            --url ws://127.0.0.1:4000/ws --private http://127.0.0.1:4001 \
+            --origin "${{ env.APP_ORIGIN }}" --connections 12 --hold-ms 5000
       - name: Container log
         if: always()
         run: docker logs smoke 2>&1 | tail -n 200 || true

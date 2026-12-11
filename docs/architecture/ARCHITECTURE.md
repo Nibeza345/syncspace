@@ -623,7 +623,8 @@ Full analysis: [THREAT_MODEL.md](../security/THREAT_MODEL.md).
   `pnpm db:migrate`, and its own Redis key prefix). Playwright for end-to-end tests
   using several browser contexts as different users. The E2E global setup
   creates a migrated test database and starts the built app behind its
-  custom server; tests that need other settings (no trusted proxy, Redis
+  custom server, and (since M3b) the built realtime gateway that the app
+  hands out tickets for; tests that need other settings (no trusted proxy, Redis
   unreachable, database unreachable) start their own server and read its
   logs.
 - **CI (GitHub Actions)**: on every push and pull request — install with a
@@ -634,7 +635,16 @@ Full analysis: [THREAT_MODEL.md](../security/THREAT_MODEL.md).
   PostgreSQL and Redis and must pass its readiness check; the web image then
   passes a smoke test (sign-up, `GET /api/v1/me`, sign-out, the security
   headers and the Origin check, `scripts/container-smoke.mjs`) and must not
-  contain `drizzle-kit`, `esbuild`, `vitest` or `vite`. E2E failures appear as
+  contain `drizzle-kit`, `esbuild`, `vitest` or `vite`. Since M3b the realtime
+  image passes a handshake smoke test (a foreign `Origin` refused with 403;
+  twelve connections authenticated with real tickets and held open), and a
+  separate **load-probe** job starts one gateway process with the production
+  timings, opens 2,000 authenticated idle connections (200 users, 10 each),
+  holds them for 75 s with only the heartbeat, and fails unless all are
+  still open and the gateway's RSS stayed under 1.5 GB (NFR-006; ROADMAP M3
+  criterion 15). Both use `packages/testing/src/realtime-probe.ts`; the
+  result is written to the job summary and as a public annotation. The load
+  probe runs in CI only. E2E failures appear as
   public annotations (Playwright's `github` reporter), and the report, traces
   and server log are uploaded as an artifact for 7 days, only on failure.
   The integration suite runs twice, against Redis and
