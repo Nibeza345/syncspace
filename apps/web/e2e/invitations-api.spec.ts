@@ -168,11 +168,14 @@ test.describe("invitations API (API.md §4.4)", () => {
 
   test("preview and accept are limited per IP (invite class, 10 a minute)", async () => {
     const ip = uniqueIp();
+    // Eleven different users (each signed up from its own IP) previewing from
+    // one IP: only the per-IP window can be exhausted. The accounts are made
+    // first so the previews run back to back; the limiter is a two-window
+    // weighted counter (API §6), which is only exact within a short span.
+    const users = [];
+    for (let i = 0; i < 11; i += 1) users.push(await signedInUser("inv-rate"));
     const statuses: number[] = [];
-    for (let i = 0; i < 11; i += 1) {
-      // A different user each time (signed up from its own IP), all previewing
-      // from one IP: only the per-IP window can be exhausted.
-      const user = await signedInUser("inv-rate");
+    for (const user of users) {
       const response = await user.client.post("/api/v1/invitations/preview", {
         headers: { "X-Forwarded-For": ip },
         data: { token: randomBytes(32).toString("base64url") },
