@@ -1,19 +1,21 @@
 # SyncSpace — Project Status
 
-_Last updated: 2026-12-11 (M3b complete: the realtime gateway; M3c, the messaging UI, is next)_
+_Last updated: 2026-12-11 (M3 complete: M3c delivered the messaging client; M4, collaborative documents, is next)_
 
 ## Current phase
 
-**M3 — messaging and realtime delivery: in progress.** M3 is delivered in
-three parts. **M3a (messaging back end) is complete**: tables, services,
-the endpoints of API §4.5 and §4.6, guest invitations with channel grants,
-and protocol events published to Redis after commit, with the
-`realtime.republish` job. **M3b (the realtime gateway) is complete**:
-connection tickets, the `/ws` handshake and envelope, authorized
-subscriptions, fan-out from Redis, heartbeat, limits, close codes, drain,
-revocation on live connections, the 60 s revalidation sweep and head
-hints. Next: **M3c — the messaging UI**, which is also the first browser
-client of the gateway.
+**M3 — messaging and realtime delivery: complete.** M3 was delivered in
+three parts. **M3a** is the messaging back end: tables, services, the
+endpoints of API §4.5 and §4.6, guest invitations with channel grants, and
+protocol events published to Redis after commit, with the
+`realtime.republish` job. **M3b** is the realtime gateway: connection
+tickets, the `/ws` handshake and envelope, authorized subscriptions,
+fan-out from Redis, heartbeat, limits, close codes, drain, revocation on
+live connections, the 60 s revalidation sweep and head hints. **M3c** is
+the browser client: the connection manager, the message reducer and store,
+the Markdown subset renderer, the conversation screens and the reworked
+sidebar. Every ROADMAP M3 criterion (1–18) has a named test; the table is
+in "M3c results". Next: **M4 — collaborative documents**.
 
 **M2 — tenancy and authorization: complete.** M2a (tenancy, policy,
 audit, workspace shell; CI green, run 48074915797) and M2b (invitations and
@@ -41,6 +43,7 @@ M1 is delivered in two parts:
 | Phase 0 — Planning | 2026-12-07 | PRD, architecture, 14 ADRs, schema, REST API, realtime protocol, threat model, permission matrix and roadmap written and cross-checked |
 | M1a — Toolchain, scaffold, database, CI | 2026-12-07 | pnpm workspace with nine packages and three processes; TypeScript pinned to 6.0.3; baseline migration with owner and DML-only app roles; pg-boss schema installed by the migration step; health endpoints; Compose stack; three non-root container images; CI |
 | M2 — Tenancy and authorization (M2a, M2b) | 2026-12-11 | Organizations, workspaces, members and roles; the policy matrix (218 cases); audited changes under row locks; invitation links with hashed credentials, the join flow for signed-in and signed-out visitors, and the first scheduled job (`invitations.purge`) |
+| M3 — Messaging and realtime delivery (M3a, M3b, M3c) | 2026-12-11 | Conversations, messages with per-conversation sequences and idempotent sends; the WebSocket gateway with tickets, authorized subscriptions, revocation and head hints; the browser client with gap detection, HTTP resync, optimistic sends and an inert Markdown renderer |
 | M1b — Identity, HTTP layer, design system | 2026-12-07 | Better Auth 1.7.29 behind a front door at `/api/auth`; `GET`/`PATCH /api/v1/me`; custom Node server owning client IP, request ID, nonce CSP and security headers; Origin check; Redis rate limiter with memory fallback; scrubbed logs; design tokens, light and dark themes, 19 core components, sign-up, sign-in, account settings and app shell screens |
 
 ## Milestone tracker
@@ -53,8 +56,8 @@ M1 is delivered in two parts:
 | M2b Invitations and the join flow | Done | See "M2b results"; M2 complete |
 | M3a Messaging back end | Done | See "M3a results"; CI green on `main` (run 48808846705) |
 | M3b Realtime gateway | Done | See "M3b results"; CI green on `main` (run 48855217542) |
-| M3c Messaging UI | Not started | Next |
-| M4 Collaborative documents | Not started | |
+| M3c Messaging client | Done | See "M3c results"; M3 complete |
+| M4 Collaborative documents | Not started | Next |
 | M5 Presence, typing and notifications | Not started | |
 | MR MVP hardening and release | Not started | MVP cut follows; ends with tag `v0.1.0` |
 | M6 – M10 | Not started | Post-MVP |
@@ -442,6 +445,105 @@ A real gateway sweeping one connection with 501 subscriptions reported
 1 ms more at the median for 500 subscriptions than the concurrent version
 measured in M3b (16.3 ms), and holds one connection instead of three.
 
+## M3c results (2026-12-11)
+
+| Topic | Result |
+|---|---|
+| Connection manager | `apps/web/src/features/realtime/connection.ts` is a framework-free manager (one per tab) with the states `connecting`, `online`, `reconnecting`, `offline` and `signed-out`. A fresh ticket for every attempt, `hello`/`welcome`, heartbeat, full-jitter capped back-off, an immediate reconnect on `server.draining`, a pause while the browser is offline and a retry on `online` and on focus. Close `4003` asks for one ticket: `401` sends the tab to sign-in. The application declares the topics it wants; the manager subscribes and resubscribes. Unit-tested with a fake socket and clock (`realtime-connection.unit.test.ts`) |
+| Reducer | `reducer.ts` is a pure function over history pages, sync results, realtime events, head hints, optimistic sends and their outcomes. An event at or below the applied sequence is ignored; a gap, a head hint ahead, a reconnect and a return to the tab each ask for a sync. `messaging-reducer.unit.test.ts` holds the fast-check property: any interleaving, duplication and loss of events followed by a sync equals the server's state |
+| Store | `store.ts` owns the effects: history and sync requests, `409 SYNC_RESET_REQUIRED` (discard, load the latest page), sends through a per-conversation queue so own messages keep their typed order, automatic retry on a network error and on `503` with the same `clientMessageId` (five attempts, then Failed with Retry and Discard), read marks, and the drop of all data when access ends |
+| Renderer | `markdown.ts` parses the subset in linear time into a tree; `markdown-view.ts` turns the tree into React elements. No HTML is parsed or injected; links are `http`, `https` and `mailto` only. ESLint forbids `dangerouslySetInnerHTML` and `innerHTML` in `apps/web/src` (the nonce scripts are the listed exceptions). The corpus of 140 bodies runs as a unit test and through two real browsers |
+| Screens | Sidebar (workspace menu, channels, direct messages, unread and mention badges, 360 px drawer), `/w/{id}/c/{conversationId}` (header, grouped list, day and new-message dividers, older pages, at most 500 messages in the DOM, jump to latest), composer (Enter, Shift+Enter, IME, 4,000-character counter, in-memory drafts, mention autocomplete), inline edit, delete with confirmation, channel browser, create-channel dialog, channel settings, new-message picker, connection status line, the neutral "no longer available" state. DESIGN_SYSTEM §7 and §7.1 |
+| Storage | Message bodies, drafts and tickets exist only in memory. `localStorage` holds the theme only; a cookie (`syncspace-last-conversations`) holds, per workspace, the ID of the last conversation opened, and nothing else. A test reads both storages, the URL and the console after sending and drafting |
+| Sign-out | `features/shell/sign-out.ts`: the account menu runs the registered hooks, which close the socket and empty the store, before the session ends |
+
+**Defects found and fixed while building the client**
+
+- **A NUL character (U+0000) in a JSON body or a query string produced
+  `500`**: PostgreSQL refuses the character in `text`, and the error
+  reached the catch-all. `readJson` and `readQuery` now refuse it with
+  `400 BAD_REQUEST` (API §1.3). Found by the XSS corpus in the browser
+  test; covered by `messaging-api.spec.ts` › "a NUL character in a body or
+  a query string is refused with 400, never a 500".
+- **Zod 4 probes `new Function` once**, which the CSP reports as a
+  `script-src` violation. The browser bundle sets `z.config({ jitless:
+  true })` in `providers.tsx`.
+
+**All 18 ROADMAP M3 criteria**, each with its test. Integration tests are
+in `packages/testing/test/`, browser tests in `apps/web/e2e/`.
+
+| # | Test |
+|---|---|
+| 1 | `messaging-ui.spec.ts` › "J1: sign up, name the organization, land in #general, send a first message and find it after a reload, keyboard only" |
+| 2 | `messaging-ui.spec.ts` › "criterion 2: 200 interleaved messages from two browsers arrive as the same 200, in the same order, with no duplicate" |
+| 3 | `messaging-services.int.test.ts` › "criterion 3: 100 parallel sends get 100 distinct, strictly increasing, gap-free sequences" |
+| 4 | `messaging-services.int.test.ts` › "criterion 4: the same clientMessageId sent 10 times in parallel gives one row and 10 identical messages"; over HTTP in `messaging-api.spec.ts` › "send returns 201, a repeated clientMessageId 200 with the original; sync and read follow" |
+| 5 | `messaging-sync.spec.ts` › "criterion 5: offline while 30 messages are sent, 3 edited and 2 deleted; the exact final state within 5 s of reconnecting, through the sync endpoint" |
+| 6 | Server: `gateway-delivery.int.test.ts` › "criterion 6: with the Redis publish failed for one message, recipients still receive it through the republish job, exactly once". Client: `messaging-sync.spec.ts` › "criterion 6 (client): an event published again by the republish job is rendered once" |
+| 7 | `messaging-sync.spec.ts` › "criterion 7: 2,001 changes behind, the sync answers 409 SYNC_RESET_REQUIRED and the client recovers by loading the latest page" |
+| 8 | `messaging-state.spec.ts` › "criterion 8: badges are exact for 0, 1 and 150 unread ("99+"), and reading in one tab clears the badge in a second tab within 1 s" |
+| 9 | `gateway-subscriptions.int.test.ts` › "criterion 9: …" |
+| 10 | `gateway-handshake.int.test.ts` › four tests named "criterion 10: …" |
+| 11 | `gateway-revocation.int.test.ts` › two tests named "criterion 11: …" |
+| 12 | `gateway-revocation.int.test.ts` › "criterion 12: …"; `realtime.spec.ts` › three tests named "criterion 12: …" |
+| 13 | `messaging-services.int.test.ts` › "criterion 13: edit and delete rules" › "authors edit and delete their own; admins delete but never edit others' in channels; nobody deletes another's DM message" |
+| 14 | `messaging-xss.spec.ts` › "criterion 14: the XSS corpus renders inert in the message list, live and from history"; the same corpus in `markdown.unit.test.ts` |
+| 15 | CI job `load-probe`; never run on the development machine |
+| 16 | `messaging-services.int.test.ts` › "criterion 16: recreating a DM restores returning participants at the head, as requester and as the other participant, including a returning guest" |
+| 17 | `messaging-services.int.test.ts` › "criterion 17: the last member of a private channel gets LAST_MEMBER; removing them from the workspace soft-deletes it with an audit entry" |
+| 18 | `gateway-sweep.int.test.ts` › three tests named "criterion 18: …" |
+
+**The other browser tests the brief asked for**
+
+| Requirement | Test |
+|---|---|
+| A publish that is skipped | `messaging-resilience.spec.ts` › "a publish that never reaches the gateway: the other browser shows the message within one sweep, through the head hint and the HTTP sync" |
+| Gateway killed and restarted | `messaging-resilience.spec.ts` › "the gateway is killed and started again mid-conversation: the client reconnects, resyncs and loses nothing; a message sent during the outage is delivered once" |
+| Optimistic send, delayed | `messaging-state.spec.ts` › "a delayed send shows as pending at once and confirms in place" |
+| Optimistic send, failing | `messaging-state.spec.ts` › "a failing send ends as failed with Retry and Discard; Retry sends the same clientMessageId and exactly one row exists" |
+| Removal while the channel is open | `messaging-state.spec.ts` › "removed from the channel while it is open: a neutral state within 2 s and the messages are gone" |
+| Session revoked elsewhere | `messaging-state.spec.ts` › "a session revoked elsewhere sends the tab to sign-in" |
+| Sign-out | `messaging-state.spec.ts` › "signing out closes the socket and drops every message" |
+| IME | `messaging-ui.spec.ts` › "Shift+Enter adds a line, Enter sends, and an IME composition never sends on Enter" |
+| Storage, URL and console | `messaging-ui.spec.ts` › "a draft is kept per conversation in memory only, and nothing of a message reaches storage, the URL or the console" |
+| Accessibility | `messaging-screens.spec.ts` › "conversation, dialogs, mention list and channel browser have no serious axe violations (light)" and "(dark)"; "the message list is a polite log; a new message never takes focus from the composer" |
+| 360 px | `messaging-screens.spec.ts` › "works at 360 px: no sideways scrolling, the composer stays on screen, and the drawer holds the conversations" |
+
+**How some tests reach their starting state** (honest limits):
+
+- **The skipped publish** has no server hook. The test runs its own `web`
+  and gateway behind a TCP proxy in front of Redis, cuts the proxy while
+  the message is sent, and uses `REALTIME_SWEEP_INTERVAL_MS=1000`.
+- **150 unread and long histories** are inserted with SQL
+  (`seedMessages`), because the `message` rate class allows 20 sends in
+  10 s. **2,001 changes behind** moves the conversation counter with SQL
+  (`skipSequences`).
+- **The 200 interleaved messages** are sent in 10 rounds of 20 from both
+  browsers at once, with a pause between rounds for the same rate class.
+- **IME** is tested with synthetic composition and key events; no real
+  input method runs in CI.
+- **The store** has no unit test of its own; its behaviour is covered by
+  the browser tests. The reducer and the connection manager are
+  unit-tested.
+
+**Deviations from the documents, each changed in the same commit**
+
+| Change | Why | Where |
+|---|---|---|
+| The client asks the sync endpoint on every return to the tab, not only after a gap | A sleeping tab can miss events without seeing a gap; one cheap request closes that | REALTIME_PROTOCOL §10.3 |
+| FR-062 (mention autocomplete) moved from M5 to M3 | The composer needs it to produce the stored mentions that M3 already parses | PRD, ROADMAP |
+| J1's "connected" indicator is the absence of the status line | The brief asked for a status line only when not online | PRD J1 step 4 |
+| A NUL character is `400 BAD_REQUEST` | See the defect above | API §1.3, THREAT_MODEL §5.8 |
+
+Known limits, for MR:
+
+- Server-rendered pages do not pass through the `/api/v1` admission queue.
+- A departed author is shown as "Former member"; the API returns no
+  profile for someone who has left the workspace.
+- `containsNul` is covered by the browser API test only.
+- While a focused button is disabled during a request, Escape does not
+  close its dialog until the request ends.
+
 ## Decisions
 
 All fourteen default architecture decisions were confirmed and recorded as
@@ -531,18 +633,17 @@ None blocks M1 – M5.
 
 ## Next task
 
-**M3c — the messaging UI** (`apps/web`): the first browser client of the
-gateway (ticket, `hello`, subscribe, heartbeat, reconnect with back-off and
-a fresh ticket per attempt), the conversation list with unread counts, the
-message list with optimistic sends keyed by `clientMessageId`, edit and
-delete, gap detection with the sync endpoint, `conversation.head` handling
-and `409 SYNC_RESET_REQUIRED` recovery. It closes ROADMAP M3 criteria 1, 2,
-5, 7, 8 and 14, and the client half of criterion 6.
+**M4 — collaborative documents** (ROADMAP M4). Start with the two spikes
+listed under "Items to verify during implementation": Hocuspocus 4 on the
+shared HTTP server of `apps/realtime` with a fresh `collab` ticket per
+reconnect, and the rejection of an update that would take a document over
+5 MiB. Feature work follows only when both have an answer.
 
-Read first: `CLAUDE.md`, ROADMAP M3, REALTIME_PROTOCOL §3, §7, §10 and §13,
-ADR 0009 (with the M3b refinement), API §4.5, §4.6 and §4.9,
-`packages/contracts/src/realtime/v1/`, `packages/testing/src/realtime-client.ts`
-(a working reference client).
+Read first: `CLAUDE.md`, ROADMAP M4, ADR 0010 and ADR 0008, ARCHITECTURE §7
+and §7.5, SCHEMA (document tables), API (documents), REALTIME_PROTOCOL
+(the `collab` audience), PERMISSIONS (documents),
+`apps/web/src/features/realtime/connection.ts` (the connection manager the
+document provider should follow for tickets and back-off).
 
 Before starting: `docker compose -f infra/docker/compose.yaml up -d --wait`
 and `pnpm db:migrate`. E2E on this machine: `--workers=2`. The load probe
