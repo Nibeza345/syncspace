@@ -186,12 +186,16 @@ export function withoutTokens(value: unknown): unknown {
  * session of the user, the caller's included: Better Auth then issues the
  * caller a new one.
  */
-const ENDS_SESSIONS: Partial<Record<AuthPath, "revoked" | "password_changed">> = {
-  "sign-out": "revoked",
-  "revoke-session": "revoked",
-  "revoke-other-sessions": "revoked",
-  "change-password": "password_changed",
+const ENDS_SESSIONS: Record<"revoked" | "password_changed", readonly AuthPath[]> = {
+  revoked: ["sign-out", "revoke-session", "revoke-other-sessions"],
+  password_changed: ["change-password"],
 };
+
+function sessionEndReason(path: AuthPath): "revoked" | "password_changed" | undefined {
+  if (ENDS_SESSIONS.revoked.includes(path)) return "revoked";
+  if (ENDS_SESSIONS.password_changed.includes(path)) return "password_changed";
+  return undefined;
+}
 
 /**
  * Publishes `session.revoked` for every session the request ended: the
@@ -315,7 +319,7 @@ async function handle(request: Request, requestId: string): Promise<Response> {
   const prepared = await spec.prepare(request, current);
   const rateHeaders = await enforceRateLimits(prepared.limits);
 
-  const endReason = ENDS_SESSIONS[path];
+  const endReason = sessionEndReason(path);
   const sessionsBefore =
     endReason === undefined || current === null
       ? []
