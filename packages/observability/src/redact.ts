@@ -10,6 +10,10 @@ export const REDACTED_KEY_FRAGMENTS = [
   "authorization",
   "ticket",
   "secret",
+  // Invitation credentials (API.md §4.4) and anything named like one. Also
+  // catches invitationId: invitation fields are kept out of logs entirely.
+  "invitation",
+  "credential",
 ] as const;
 
 export const REDACTED = "[REDACTED]";
