@@ -92,7 +92,9 @@ export async function createWorld(): Promise<World> {
   const pool = createPool({
     connectionString: database.appUrl,
     applicationName: "test-gateway",
-    max: 20,
+    // Small on purpose: every test file runs in parallel against one
+    // PostgreSQL (100 connections), next to the gateways' own pools.
+    max: 5,
     connectionTimeoutMs: 60_000,
   });
   const db = createDatabase(pool);

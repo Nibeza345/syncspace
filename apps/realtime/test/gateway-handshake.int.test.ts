@@ -373,11 +373,12 @@ describe("heartbeat", () => {
   });
 
   it("a connection that sends nothing for the idle timeout is closed 4004", async () => {
-    const quiet = await world.client(fast, user);
     const alive = await world.client(fast, user);
-    const started = Date.now();
     const keepAlive = setInterval(() => alive.send("ping"), 250);
     try {
+      // Taken before the quiet client's `hello`, the last frame it ever sends.
+      const started = Date.now();
+      const quiet = await world.client(fast, user);
       expect((await quiet.closed).code).toBe(CLOSE_CODES.heartbeatTimeout);
       expect(Date.now() - started).toBeGreaterThanOrEqual(1000);
       await sleep(600);
