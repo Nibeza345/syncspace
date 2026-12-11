@@ -84,3 +84,57 @@ export async function findInDatabase(needle: string): Promise<string[]> {
   }
   return found;
 }
+
+/**
+ * Appends `count` messages to a conversation as the write path does (one
+ * sequence each, the counters moved with them) but in one statement and
+ * without publishing: for volumes the send rate limit would take minutes to
+ * reach. Bodies are `${prefix} 1` … `${prefix} ${count}`.
+ */
+export async function seedMessages(
+  conversationId: string,
+  authorId: string,
+  count: number,
+  prefix = "seeded",
+): Promise<void> {
+  const client = await db().connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query<{ workspace_id: string; last_sequence: string }>(
+      "SELECT workspace_id, last_sequence FROM conversations WHERE id = $1 FOR UPDATE",
+      [conversationId],
+    );
+    const row = rows[0];
+    if (row === undefined) throw new Error(`no conversation ${conversationId}`);
+    const base = Number(row.last_sequence);
+    await client.query(
+      `INSERT INTO messages (workspace_id, conversation_id, sequence, updated_sequence, author_id, client_message_id, body)
+       SELECT $1, $2, $3 + n, $3 + n, $4, gen_random_uuid(), $5 || ' ' || n
+         FROM generate_series(1, $6::int) AS n`,
+      [row.workspace_id, conversationId, base, authorId, prefix, count],
+    );
+    await client.query(
+      `UPDATE conversations
+          SET last_sequence = $2, last_message_sequence = $2, last_message_at = now()
+        WHERE id = $1`,
+      [conversationId, base + count],
+    );
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Moves a conversation's change counter forward by `count` without a
+ * message: what a reader who was away sees after that many edits.
+ */
+export async function skipSequences(conversationId: string, count: number): Promise<void> {
+  await db().query("UPDATE conversations SET last_sequence = last_sequence + $2 WHERE id = $1", [
+    conversationId,
+    count,
+  ]);
+}

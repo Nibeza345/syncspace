@@ -88,14 +88,27 @@ const realtimeEntry = fileURLToPath(new URL("../../../realtime/dist/index.js", i
  * that server's origin only and, like it, trusts X-Forwarded-For so each
  * test connects from its own client IP.
  */
-export async function startRealtimeGateway(databaseUrl: string): Promise<GatewayProcess> {
+export async function startRealtimeGateway(
+  databaseUrl: string,
+  options: {
+    /** The web origin whose upgrades are accepted (default: the main server). */
+    appOrigin?: string;
+    redisUrl?: string;
+    env?: Record<string, string>;
+    ports?: { private: number; public: number };
+    logFile?: string;
+  } = {},
+): Promise<GatewayProcess> {
   const gateway = await startGateway({
     entry: realtimeEntry,
     databaseUrl,
-    appOrigin: MAIN_URL,
+    appOrigin: options.appOrigin ?? MAIN_URL,
+    ...(options.redisUrl === undefined ? {} : { redisUrl: options.redisUrl }),
+    ...(options.env === undefined ? {} : { env: options.env }),
+    ...(options.ports === undefined ? {} : { ports: options.ports }),
   });
   await mkdir(LOG_DIR, { recursive: true });
-  const file = createWriteStream(join(LOG_DIR, "realtime.log"));
+  const file = createWriteStream(join(LOG_DIR, options.logFile ?? "realtime.log"), { flags: "a" });
   file.write(gateway.process.output());
   gateway.process.child.stdout?.pipe(file);
   gateway.process.child.stderr?.pipe(file);

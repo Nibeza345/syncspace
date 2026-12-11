@@ -29,6 +29,8 @@ export interface GatewayProcessOptions {
   appOrigin?: string;
   /** Extra environment, for example shortened timings. */
   env?: Record<string, string>;
+  /** Fixed ports, to start a gateway again where one was stopped. Default: free ports. */
+  ports?: { private: number; public: number };
 }
 
 export interface GatewayProcess {
@@ -36,6 +38,7 @@ export interface GatewayProcess {
   wsUrl: string;
   /** `http://…` on the private port (`/healthz`, `/readyz`, `/metrics`). */
   privateUrl: string;
+  ports: { private: number; public: number };
   appOrigin: string;
   process: SpawnedProcess;
   metrics: () => Promise<Record<string, unknown>>;
@@ -46,7 +49,8 @@ export interface GatewayProcess {
 
 /** Starts a gateway behind a "trusted proxy", so each client can have its own IP. */
 export async function startGateway(options: GatewayProcessOptions): Promise<GatewayProcess> {
-  const [privatePort, publicPort] = [await getFreePort(), await getFreePort()];
+  const privatePort = options.ports?.private ?? (await getFreePort());
+  const publicPort = options.ports?.public ?? (await getFreePort());
   const appOrigin = options.appOrigin ?? TEST_APP_ORIGIN;
   const child = spawnProcess(options.entry, {
     NODE_ENV: "test",
@@ -73,6 +77,7 @@ export async function startGateway(options: GatewayProcessOptions): Promise<Gate
   return {
     wsUrl,
     privateUrl,
+    ports: { private: privatePort, public: publicPort },
     appOrigin,
     process: child,
     metrics: async () =>
