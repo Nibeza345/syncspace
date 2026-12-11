@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
+import { conversationPermissionsOf } from "@syncspace/authz";
 import {
   type Conversation,
   type ConversationMember,
+  type ConversationPermission,
   type ConversationSummary,
   type CreateChannelRequest,
   MESSAGING_LIMITS,
@@ -317,13 +319,23 @@ export async function createDm(
 
 // ---- one conversation ----------------------------------------------------------------
 
-/** `GET /conversations/{id}` (`conversation.read`). */
+/**
+ * `GET /conversations/{id}` (`conversation.read`), with what the caller may
+ * do there: `permissions` is the policy's answer for this conversation
+ * (a hint for the interface; every request is decided again).
+ */
 export async function getConversation(
   ctx: ServiceContext,
   conversationId: string,
-): Promise<{ conversation: Conversation; isMember: boolean; lastReadSequence: number | null }> {
+): Promise<{
+  conversation: Conversation;
+  isMember: boolean;
+  lastReadSequence: number | null;
+  memberCount: number;
+  permissions: ConversationPermission[];
+}> {
   const workspaceId = await workspaceOf(ctx.db, conversationId);
-  await requireConversationPermission(ctx.db, ctx.actor.userId, "conversation.read", {
+  const facts = await requireConversationPermission(ctx.db, ctx.actor.userId, "conversation.read", {
     workspaceId,
     conversationId,
   });
@@ -334,6 +346,8 @@ export async function getConversation(
     conversation: await oneConversationView(ctx.db, row),
     isMember: member !== null,
     lastReadSequence: member?.lastReadSequence ?? null,
+    memberCount: facts.memberCount,
+    permissions: conversationPermissionsOf(facts),
   };
 }
 

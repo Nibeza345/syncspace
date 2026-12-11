@@ -260,9 +260,27 @@ describe("channels", () => {
       visibility: "public",
     });
     const preview = await getConversation(as(member), channel.id);
-    expect(preview).toMatchObject({ isMember: false, lastReadSequence: null });
+    expect(preview).toMatchObject({ isMember: false, lastReadSequence: null, memberCount: 1 });
+    // The permissions are the policy's answer for this caller, here a previewer.
+    expect(preview.permissions).toEqual(["conversation.read", "channel.join"]);
     expect(await codeOf(() => send(member, channel.id))).toBe("FORBIDDEN");
     await joinChannel(as(member), channel.id);
+    const joined = await getConversation(as(member), channel.id);
+    expect(joined.memberCount).toBe(2);
+    expect(joined.permissions).toEqual(
+      expect.arrayContaining([
+        "message.send",
+        "message.edit",
+        "message.delete.own",
+        "channel.leave",
+      ]),
+    );
+    expect(joined.permissions).not.toContain("message.delete.any");
+    expect(joined.permissions).not.toContain("channel.update");
+    // The owner moderates: deleting anyone's message, and the channel's settings.
+    expect((await getConversation(as(tenant.ownerId), channel.id)).permissions).toEqual(
+      expect.arrayContaining(["message.delete.any", "channel.update", "channel.member.remove"]),
+    );
     expect(await codeOf(() => joinChannel(as(member), channel.id))).toBe("ALREADY_MEMBER");
     await send(member, channel.id);
     await leaveChannel(as(member), channel.id);

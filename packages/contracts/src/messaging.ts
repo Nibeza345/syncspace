@@ -227,6 +227,12 @@ export const conversationDetailResponseSchema = dataEnvelope(
     isMember: z.boolean(),
     /** `null` when the caller previews a public channel without being a member. */
     lastReadSequence: sequenceSchema.nullable(),
+    memberCount: z.number().int().min(0),
+    /**
+     * What the caller may do in this conversation, decided by the policy.
+     * A hint for the interface: every request is decided again.
+     */
+    permissions: z.array(z.enum(CONVERSATION_PERMISSIONS)),
   }),
 );
 export const conversationSummaryResponseSchema = dataEnvelope(conversationSummarySchema);
@@ -255,5 +261,6 @@ export type Message = z.infer<typeof messageSchema>;
 export type ReadState = z.infer<typeof readStateSchema>;
 export type PublicChannel = z.infer<typeof publicChannelSchema>;
 export type ConversationMember = z.infer<typeof conversationMemberSchema>;
+export type ConversationDetail = z.infer<typeof conversationDetailResponseSchema>["data"];
 export type CreateChannelRequest = z.infer<typeof createChannelRequestSchema>;
 export type UpdateChannelRequest = z.infer<typeof updateChannelRequestSchema>;
