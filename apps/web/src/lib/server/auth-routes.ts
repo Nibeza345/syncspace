@@ -5,7 +5,7 @@ import {
   signInRequestSchema,
   signUpRequestSchema,
 } from "@syncspace/contracts";
-import { findSessionById, userExistsByEmail } from "@syncspace/db";
+import { findSessionById, listSessionIdsOfUser, userExistsByEmail } from "@syncspace/db";
 import type { z } from "zod";
 import { authorize } from "./api";
 import { getAuth } from "./auth";
@@ -180,6 +180,47 @@ export function withoutTokens(value: unknown): unknown {
   );
 }
 
+/**
+ * The endpoints that end sessions, and what the gateway tells their sockets
+ * (REALTIME_PROTOCOL §9, `session.expired`). A password change ends every
+ * session of the user, the caller's included: Better Auth then issues the
+ * caller a new one.
+ */
+const ENDS_SESSIONS: Partial<Record<AuthPath, "revoked" | "password_changed">> = {
+  "sign-out": "revoked",
+  "revoke-session": "revoked",
+  "revoke-other-sessions": "revoked",
+  "change-password": "password_changed",
+};
+
+/**
+ * Publishes `session.revoked` for every session the request ended: the
+ * user's sessions that existed before it and are gone after it. Reading
+ * the rows, instead of assuming what Better Auth deleted, keeps this true
+ * whatever the endpoint did. Publishing never fails the request; a lost
+ * event is caught by the gateway's 60 s sweep.
+ */
+async function publishEndedSessions(
+  userId: string,
+  before: readonly string[],
+  reason: "revoked" | "password_changed",
+): Promise<void> {
+  const { db, events, logger } = getServerResources();
+  try {
+    const remaining = new Set(await listSessionIdsOfUser(db, userId));
+    const ended = before.filter((sessionId) => !remaining.has(sessionId));
+    await events.publish(
+      ended.map((sessionId) => ({
+        scope: "control" as const,
+        t: "session.revoked" as const,
+        d: { sessionId, reason },
+      })),
+    );
+  } catch (error) {
+    logger.warn({ err: error }, "session.revoked not published");
+  }
+}
+
 function pathOf(request: Request): string {
   return new URL(request.url).pathname.replace(/^\/api\/auth\/?/, "");
 }
@@ -274,6 +315,12 @@ async function handle(request: Request, requestId: string): Promise<Response> {
   const prepared = await spec.prepare(request, current);
   const rateHeaders = await enforceRateLimits(prepared.limits);
 
+  const endReason = ENDS_SESSIONS[path];
+  const sessionsBefore =
+    endReason === undefined || current === null
+      ? []
+      : await listSessionIdsOfUser(getServerResources().db, current.user.id);
+
   const forwarded = forwardRequest(request, prepared.body);
   const response =
     path === "sign-up/email"
@@ -289,6 +336,10 @@ async function handle(request: Request, requestId: string): Promise<Response> {
     for (const cookie of headers.getSetCookie()) mapped.headers.append("Set-Cookie", cookie);
     for (const [name, value] of Object.entries(rateHeaders)) mapped.headers.set(name, value);
     return mapped;
+  }
+
+  if (endReason !== undefined && current !== null) {
+    await publishEndedSessions(current.user.id, sessionsBefore, endReason);
   }
 
   const text = await response.text();

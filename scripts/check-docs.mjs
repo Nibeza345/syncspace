@@ -165,8 +165,9 @@ const tables = new Set([...schema.matchAll(/^### 4\.\d+ `([a-z_]+)`/gm)].map((m)
 
 // 3b. Endpoint catalogue ------------------------------------------------------
 // packages/contracts/src/endpoints.ts lists the implemented /api/v1 endpoints
-// (generated tests use it). API.md §4.1–§4.6, the implemented sections, must
-// list exactly those, with the same permission and rate-limit class.
+// (generated tests use it). API.md §4.1–§4.6 and §4.9, the implemented
+// sections, must list exactly those, with the same permission and rate-limit
+// class.
 {
   const problems = [];
   const source = read("packages/contracts/src/endpoints.ts");
@@ -177,10 +178,11 @@ const tables = new Set([...schema.matchAll(/^### 4\.\d+ `([a-z_]+)`/gm)].map((m)
       ),
     ].map((m) => [`${m[1]} ${m[2]}`, { permission: m[3], rateLimit: m[4] }]),
   );
-  const start = api.indexOf("### 4.1 Account");
-  const end = api.indexOf("### 4.7 ");
+  const section = (from, to) => api.slice(api.indexOf(from), api.indexOf(to));
+  const implemented =
+    section("### 4.1 Account", "### 4.7 ") + section("### 4.9 Realtime tickets", "### 4.10 ");
   const documented = new Map();
-  for (const line of api.slice(start, end).split("\n")) {
+  for (const line of implemented.split("\n")) {
     if (!/^\| (GET|POST|PATCH|DELETE) \| `/.test(line)) continue;
     const row = cells(line);
     const first = (cell) => /`([^`]+)`/.exec(cell ?? "")?.[1];
@@ -192,7 +194,7 @@ const tables = new Set([...schema.matchAll(/^### 4\.\d+ `([a-z_]+)`/gm)].map((m)
   for (const [endpoint, spec] of catalogue) {
     const doc = documented.get(endpoint);
     if (doc === undefined) {
-      problems.push(`ENDPOINTS has ${endpoint}, API.md §4.1–§4.6 does not`);
+      problems.push(`ENDPOINTS has ${endpoint}, API.md §4.1–§4.6 and §4.9 do not`);
       continue;
     }
     for (const key of ["permission", "rateLimit"]) {
@@ -207,7 +209,7 @@ const tables = new Set([...schema.matchAll(/^### 4\.\d+ `([a-z_]+)`/gm)].map((m)
   report(
     "endpoint catalogue",
     problems,
-    `${catalogue.size} endpoints, API.md §4.1–§4.6 in step (permission and rate-limit class)`,
+    `${catalogue.size} endpoints, API.md §4.1–§4.6 and §4.9 in step (permission and rate-limit class)`,
   );
 }
 

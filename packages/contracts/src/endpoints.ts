@@ -8,7 +8,7 @@
  */
 
 export type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
-export type RateLimitClass = "read" | "write" | "admin" | "invite" | "message";
+export type RateLimitClass = "read" | "write" | "admin" | "invite" | "message" | "ticket";
 
 /**
  * Which path parameter names the tenant that authorizes the request. A
@@ -384,5 +384,14 @@ export const ENDPOINTS: readonly EndpointSpec[] = [
     rateLimit: "write",
     scope: "conversation",
     exampleBody: { sequence: 0 },
+  },
+  // §4.9 Realtime tickets
+  {
+    method: "POST",
+    path: "/realtime/tickets",
+    permission: "realtime.connect",
+    rateLimit: "ticket",
+    scope: "account",
+    exampleBody: { audience: "gateway" },
   },
 ];

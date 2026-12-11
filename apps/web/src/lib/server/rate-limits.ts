@@ -12,6 +12,7 @@ export const RATE_LIMITS = {
   invite: { name: "invite", limit: 10, windowMs: 60_000 },
   read: { name: "read", limit: 600, windowMs: 60_000 },
   message: { name: "message", limit: 20, windowMs: 10_000 },
+  ticket: { name: "ticket", limit: 30, windowMs: 60_000 },
 } as const satisfies Record<string, RateLimitRule>;
 
 export type RateLimitName = keyof typeof RATE_LIMITS;

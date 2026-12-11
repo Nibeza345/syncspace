@@ -31,7 +31,7 @@ export interface ApiResult {
 }
 
 export interface ApiRouteOptions<P extends string> {
-  rateLimit: Extract<RateLimitName, "read" | "write" | "admin" | "invite" | "message">;
+  rateLimit: Extract<RateLimitName, "read" | "write" | "admin" | "invite" | "message" | "ticket">;
   /** Also count the class per client IP (API §6: `invite` is per IP and per user). */
   perIp?: boolean;
   /** Path parameters; each must be a UUID, or the answer is 404 like any unknown ID. */

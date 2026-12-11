@@ -2,7 +2,14 @@ import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getFreePort, getTestEnv, spawnProcess, type SpawnedProcess } from "@syncspace/testing";
+import {
+  type GatewayProcess,
+  getFreePort,
+  getTestEnv,
+  spawnProcess,
+  type SpawnedProcess,
+  startGateway,
+} from "@syncspace/testing";
 
 /** Fake, test-only signing secret. */
 export const E2E_AUTH_SECRET = "e2e-only-auth-secret-not-for-production-use-0000";
@@ -17,6 +24,8 @@ export interface WebServerOptions {
   redisUrl?: string;
   trustProxy: boolean;
   port?: number;
+  /** The gateway URL returned with tickets (default: the local gateway port). */
+  realtimeUrl?: string;
   /** Also write the output to this file in LOG_DIR. */
   logFile?: string;
 }
@@ -42,6 +51,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
       DATABASE_URL: options.databaseUrl,
       REDIS_URL: options.redisUrl ?? getTestEnv().redisUrl,
       TRUST_PROXY: String(options.trustProxy),
+      ...(options.realtimeUrl === undefined ? {} : { REALTIME_URL: options.realtimeUrl }),
       HOSTNAME: "127.0.0.1",
       PORT: String(port),
       NEXT_TELEMETRY_DISABLED: "1",
@@ -68,4 +78,26 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
       await child.shutdown().catch(() => child.kill());
     },
   };
+}
+
+const realtimeEntry = fileURLToPath(new URL("../../../realtime/dist/index.js", import.meta.url));
+
+/**
+ * Starts the built realtime gateway (a separate process, by path: apps never
+ * import apps) for the main web server: it accepts WebSocket upgrades from
+ * that server's origin only and, like it, trusts X-Forwarded-For so each
+ * test connects from its own client IP.
+ */
+export async function startRealtimeGateway(databaseUrl: string): Promise<GatewayProcess> {
+  const gateway = await startGateway({
+    entry: realtimeEntry,
+    databaseUrl,
+    appOrigin: MAIN_URL,
+  });
+  await mkdir(LOG_DIR, { recursive: true });
+  const file = createWriteStream(join(LOG_DIR, "realtime.log"));
+  file.write(gateway.process.output());
+  gateway.process.child.stdout?.pipe(file);
+  gateway.process.child.stderr?.pipe(file);
+  return gateway;
 }

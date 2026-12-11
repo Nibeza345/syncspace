@@ -1,8 +1,12 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
-import { isIP } from "node:net";
 import { formatWithOptions } from "node:util";
-import { createRequestId, resolveRequestId, scrubErrorText } from "@syncspace/observability";
+import {
+  createRequestId,
+  resolveClientIp,
+  resolveRequestId,
+  scrubErrorText,
+} from "@syncspace/observability";
 
 /**
  * What the custom server does to every request before Next.js sees it
@@ -43,37 +47,12 @@ const INTERNAL_HEADERS = [
   "x-middleware-subrequest",
 ];
 
-function normalizeIp(value: string): string | undefined {
-  let candidate = value.trim();
-  if (candidate.startsWith("::ffff:") && isIP(candidate.slice(7)) === 4) {
-    candidate = candidate.slice(7);
-  }
-  return isIP(candidate) === 0 ? undefined : candidate;
-}
-
 function single(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value.join(",") : value;
 }
 
-/**
- * The client IP. With a trusted proxy it is the last address in
- * `X-Forwarded-For` (the one the proxy appended); otherwise the socket's.
- * A client cannot choose its own address in either case.
- */
-export function resolveClientIp(
-  headers: IncomingHttpHeaders,
-  socketAddress: string | undefined,
-  trustProxy: boolean,
-): string {
-  if (trustProxy) {
-    const forwarded = single(headers["x-forwarded-for"])?.split(",") ?? [];
-    for (let index = forwarded.length - 1; index >= 0; index -= 1) {
-      const ip = normalizeIp(forwarded[index] ?? "");
-      if (ip !== undefined) return ip;
-    }
-  }
-  return normalizeIp(socketAddress ?? "") ?? "unknown";
-}
+// The client IP rule is shared with the realtime gateway.
+export { resolveClientIp };
 
 export interface EdgeContext {
   requestId: string;

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR); reviewed again in milestone MR |
-| Version | 1.2 (2026-12-11) — M2b: invitation controls implemented (§5.3), R-3 re-checked |
+| Version | 1.3 (2026-12-11) — M3b: gateway controls implemented (§4.3, §5.4, §5.5, §5.9); R-6 measured; R-9 and R-10 added |
 | Method | STRIDE per component, plus focused analysis of ten named threats |
 | Related | [Permissions](PERMISSIONS.md) · [Architecture](../architecture/ARCHITECTURE.md) · [API](../api/API.md) · [Realtime protocol](../api/REALTIME_PROTOCOL.md) · [PRD](../product/PRD.md) |
 
@@ -114,10 +114,10 @@ Mitigation IDs (M-xx) are defined in §6.
 | STRIDE | Threat | Mitigations |
 |---|---|---|
 | Spoofing | Connecting as another user; replaying a captured ticket; cross-site WebSocket hijacking | M-17, M-18 |
-| Tampering | Forged frames (for example a client sending `message.created`) | M-05: clients can only send the six control events; server events originate from Redis only |
+| Tampering | Forged frames (for example a client sending `message.created`) | M-05: clients can only send control events (`hello`, `subscribe`, `unsubscribe`, `ping` in M3; typing and presence in M5), anything else is `UNKNOWN_EVENT`; server events originate from Redis only, and the gateway never writes to PostgreSQL |
 | Repudiation | — (no durable writes happen here) | Security events logged (M-32) |
 | Information disclosure | Subscribing to a conversation or workspace the user is not in; continuing to receive events after removal; presence of users a guest must not see | M-19, M-20, per-connection filtering of workspace events |
-| Denial of service | Connection floods, frame floods, slow consumers, giant frames | M-28, M-29 (connection caps, token bucket, send-buffer limit) |
+| Denial of service | Connection floods, frame floods, slow consumers, giant frames | M-28, M-29 (connection caps, token bucket, send-buffer limit). A frame over 16 KiB is refused by the WebSocket library from its header and never reaches the JSON parser; a refused (rate-limited) frame is not parsed either; compression is off, so there is no decompression bomb |
 | Elevation of privilege | Subscription outlives a role downgrade | M-20 |
 
 ### 4.4 `realtime` collaboration (`/collab`)
@@ -258,6 +258,18 @@ Private channels are never announced on the workspace topic. Results are
 `NOT_FOUND` for anything outside the user's view (M-06). Subscriptions are
 capped (M-29) and covered by cross-tenant tests (M-35).
 
+*As implemented (M3b)*: the only thing taken from the client is the topic ID.
+The decision is `@syncspace/authz`'s, over rows read in the same frame; a
+refusal is `NOT_FOUND` whether the topic exists or not, and is logged as a
+`subscription_denied` security event without the topic. After a
+subscription is recorded the facts are read a second time, so a removal
+committed during the subscribe cannot leave a subscription behind. A
+`user:` topic other than the caller's own is refused. On a workspace topic a
+guest receives the workspace itself and membership events about themselves
+only. Typing arrives in M5 and is an unknown event until then. Tests:
+`apps/realtime/test/gateway-subscriptions.int.test.ts` (ROADMAP M3
+criterion 9 and the cross-tenant cases).
+
 ### 5.5 Access revocation on open sockets and open documents
 
 *Scenario*: a removed member keeps a tab open and continues to receive
@@ -276,6 +288,21 @@ worst case ≤ 60 s (NFR-013). Verified by E2E tests for journeys J3 and J4 and
 by a test that drops the control event and asserts the sweep catches it.
 Residual risk R-1: content already delivered to the browser before revocation
 cannot be recalled.
+
+*As implemented for the gateway (M3b)*: measured on the development machine
+over 50 removals from a channel with the socket open, the time from the removal request to
+`subscription.revoked` on the socket was p50 33 ms, p95 52 ms, maximum 58 ms
+with the control event, across two gateway instances. With the control event
+dropped, the sweep alone revoked all 50 within one interval (measured with
+the interval shortened to 1 s for the test: maximum 1.4 s; in production the
+interval, and so the bound, is 60 s). Session revocation is the same
+mechanism: sign-out, session revocation and password change publish
+`session.revoked`, and the sweep re-reads the session row. A sweep is at
+most three statements per connection whatever it holds, so the safety net
+does not become a load problem. After a Redis reconnect every connection is
+re-validated at once. Tests:
+`apps/realtime/test/gateway-revocation.int.test.ts`,
+`apps/web/e2e/realtime.spec.ts`.
 
 ### 5.6 Session fixation and theft
 
@@ -351,6 +378,9 @@ wrong password), and the gateway limits in
 [REALTIME_PROTOCOL.md](../api/REALTIME_PROTOCOL.md) §11 (upgrades per IP,
 frames per connection, connections per user). Counters live in Redis with an
 in-memory per-instance fallback, so a Redis outage does not disable limiting.
+The gateway's per-connection limits (frames, invalid frames, subscriptions,
+send buffer) are in the process's memory and need no store; its per-user
+connection cap is counted per instance (R-9).
 The client IP is taken from the proxy's forwarded header only when
 `TRUST_PROXY=true`; the custom server in front of Next.js otherwise discards
 client-sent forwarding headers and uses the socket address (Next.js alone
@@ -401,7 +431,7 @@ Auth and never stored or logged in clear (M-08).
 | M-15 | Last-owner and last-manager invariants enforced in locking transactions | FR-017, FR-018, FR-055 | M2, M4 |
 | M-16 | Organization role confers no workspace access; claim is explicit and audited | FR-021 | M2 |
 | M-17 | Realtime tickets: single-use (`GETDEL`), 30 s, session-bound, audience- and document-bound, never in URLs | FR-042 | M3, M4 |
-| M-18 | WebSocket `Origin` allowlist; cookie not used on the realtime origin | FR-042 | M3 |
+| M-18 | WebSocket `Origin` allowlist (exactly the web app's origin; a missing `Origin` is refused); cookie not used on the realtime origin | FR-042 | M3 |
 | M-19 | Per-topic authorization on every subscribe from database facts | FR-042 | M3 |
 | M-20 | Revocation: push control events + 60 s pull revalidation + read-only enforcement on documents | FR-003, FR-043, FR-056, NFR-013 | M3, M4 |
 | M-21 | Messages rendered from plain text to React elements; `dangerouslySetInnerHTML` banned | FR-034 | M3 |
@@ -432,7 +462,9 @@ Auth and never stored or logged in clear (M-08).
 | R-3 | Invitation links are bearer credentials | Accepted. Default of one use and 7 days (at most 100 uses and 30 days); revocation that keeps members who joined; every create, accept and revoke audited with the invitation ID; the link is shown once. Re-checked in M2b with the controls of §5.3 implemented. Email-bound invitations arrive with email delivery (M10). |
 | R-4 | Without email verification, a user can sign up with an address they do not own, and sign-up reveals whether an address is registered | Accepted with rate limiting until M10. Membership still requires an invitation, so an unverified account gains nothing by itself. |
 | R-5 | No per-edit attribution inside documents | Snapshots give recovery but not blame. Revisit with document history improvements after the MVP. |
-| R-6 | Worst-case revocation delay of 60 s when a control event is lost | Bounded and measured; the interval can be lowered at the cost of database load. |
+| R-6 | Worst-case revocation delay of 60 s when a control event is lost | Bounded and measured (§5.5); the interval can be lowered at the cost of database load, which is three statements per connection per interval. |
+| R-9 | The cap of 10 connections per user is enforced per gateway instance, so a user could hold 10 on each instance | Accepted for the MVP, which runs one instance. Instances share only Redis pub/sub (ADR 0011); a global count needs shared connection state, which arrives with presence (M5) and is re-checked then. The per-IP upgrade limit is shared across instances and still applies. |
+| R-10 | The gateway's `/metrics` and health endpoints have no authentication | They are served on the private port only, which is never published; they carry counts and status words, no identifiers or content. Network isolation of that port is a deployment requirement (M-33), checked in MR. |
 | R-7 | The operator can read all data in the database | Inherent without end-to-end encryption, which is out of scope. Operator access is audited by the hosting provider. |
 | R-8 | No self-service password reset; a locked-out user depends on the operator | Operator procedure with identity check; removed in M10. |
 

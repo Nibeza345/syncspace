@@ -412,6 +412,24 @@ persisted to `document_states`.
 Ticket semantics are specified in
 [REALTIME_PROTOCOL.md](REALTIME_PROTOCOL.md) §2.
 
+Implemented in M3b for the `gateway` audience only. Until the collaboration
+server exists (M4), `{ "audience": "collab", … }` and every other body is
+`422 VALIDATION_FAILED`, so `NOT_FOUND` cannot occur yet and only `sessions`
+is read. The ticket is issued for the caller's own session (the one the
+cookie names); a client cannot name a user or a session. `ticket` is 32
+random bytes as base64url (43 characters), `expiresAt` is 30 seconds after
+issue, and `url` is the gateway's public WebSocket URL from the server's
+configuration (`REALTIME_URL`), never taken from the request. Redis stores
+the SHA-256 of the ticket, never the ticket. Like every `POST`, the request
+needs the app's `Origin` (`403 CSRF_REJECTED` otherwise) and the response is
+`Cache-Control: private, no-store`. `503 UNAVAILABLE` when Redis cannot
+store the ticket.
+
+The auth endpoints of §3 that end sessions (`sign-out`, `revoke-session`,
+`revoke-other-sessions`, `change-password`) publish `session.revoked` for
+each session they ended, and the gateway closes those sessions' sockets with
+`4003` (REALTIME_PROTOCOL §6.5, §9).
+
 ### 4.10 Health (unversioned, no auth)
 
 | Method | Path | Response | Notes |
@@ -420,7 +438,10 @@ Ticket semantics are specified in
 | GET | `/api/health/ready` | `200 { "status": "ok", "checks": { "postgres": "ok", "redis": "ok" } }` or `503` with `"status": "unavailable"` and each check `"ok"` or `"fail"` | Checks PostgreSQL and Redis. Exposes status words only: no versions, hostnames or error text |
 
 Both carry `Cache-Control: no-store`. `realtime` and `worker` expose the same
-two checks as `/healthz` and `/readyz` on their private port.
+two checks as `/healthz` and `/readyz` on their private port. `realtime`
+adds a third readiness check, `subscriber` (its Redis subscriber connection
+is up and subscribed), and serves its gateway counters as JSON at `/metrics`
+on the same private port (ARCHITECTURE §11.4).
 
 ## 5. Product limits
 
