@@ -772,6 +772,7 @@ Development tooling added in M1a (each checked with `npm view` on 2026-12-07):
 | `@types/react` | 19.3.3 | MIT | 2026-11-25 | React types |
 | `@types/react-dom` | 19.3.0 | MIT | 2026-09-09 | React DOM types |
 | `@axe-core/playwright` | 4.14.1 | MPL-2.0 | 2026-11-24 | Accessibility checks in the E2E suite (M1b; brings `axe-core` 4.14.1, MPL-2.0). Development only, never shipped |
+| `fast-check` | 4.11.0 | MIT | 2026-11-21 | Property-based tests of the message reducer (M3c; `latest`; brings `pure-rand` 8, MIT). Development only, never shipped |
 
 Installed in M1a from §15.1 and the table above: `next`, `react`,
 `react-dom`, `typescript`, `tailwindcss`, `zod`, `drizzle-orm`,
@@ -779,7 +780,8 @@ Installed in M1a from §15.1 and the table above: `next`, `react`,
 `@playwright/test`, `pino`. Installed in M1b: `better-auth` (and `zod` as a
 direct dependency of `apps/web`, same version), `radix-ui`, the three
 `@fontsource-variable` fonts and `@axe-core/playwright`. Installed in M3b:
-`ws` and `@types/ws`. Not yet installed: Tiptap, Yjs, Hocuspocus,
+`ws` and `@types/ws`. Installed in M3c: `fast-check` (development only, in
+`apps/web`). Not yet installed: Tiptap, Yjs, Hocuspocus,
 `@opentelemetry/api`.
 
 Container images used by Compose, CI and the Dockerfile: `postgres:18.1`,
