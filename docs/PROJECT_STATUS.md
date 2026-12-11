@@ -1,13 +1,20 @@
 # SyncSpace — Project Status
 
-_Last updated: 2026-12-11 (M2 complete: M2a and M2b; M3 is next)_
+_Last updated: 2026-12-11 (M3a complete: messaging back end; M3b, the realtime gateway, is next)_
 
 ## Current phase
+
+**M3 — messaging and realtime delivery: in progress.** M3 is delivered in
+three parts. **M3a (messaging back end) is complete**: tables, services,
+the endpoints of API §4.5 and §4.6, guest invitations with channel grants,
+and protocol events published to Redis after commit, with the
+`realtime.republish` job. Next: **M3b — the realtime gateway** (tickets,
+handshake, subscriptions, heartbeat, revocation sweep). M3c is the
+messaging UI.
 
 **M2 — tenancy and authorization: complete.** M2a (tenancy, policy,
 audit, workspace shell; CI green, run 48074915797) and M2b (invitations and
 the join flow) are done; every ROADMAP M2 criterion has a named passing test.
-Next: **M3 — messaging and realtime delivery**.
 
 M1 was accepted on 2026-12-08 with CI run 48064787438 green on every job for
 `157be3c`. The first run on `dfc2a2f` had failed one E2E test (a race in
@@ -41,7 +48,9 @@ M1 is delivered in two parts:
 | M1b Identity, HTTP layer, design system | Done | See "M1b results"; CI green on `main` (run 48064787438) |
 | M2a Follow-ups, tenancy, authorization, audit, workspace shell | Done | CI green on `main` (run 48074915797) |
 | M2b Invitations and the join flow | Done | See "M2b results"; M2 complete |
-| M3 Messaging and realtime delivery | Not started | |
+| M3a Messaging back end | Done | See "M3a results"; CI green on `main` (run 48808846705) |
+| M3b Realtime gateway | Not started | Next |
+| M3c Messaging UI | Not started | |
 | M4 Collaborative documents | Not started | |
 | M5 Presence, typing and notifications | Not started | |
 | MR MVP hardening and release | Not started | MVP cut follows; ends with tag `v0.1.0` |
@@ -234,6 +243,73 @@ Deviations from the Phase 0 documents, all recorded where they apply:
 | The Invitations "tab" is a second page with tab-styled links | Back button and links work per page | DESIGN_SYSTEM §7 |
 | Workspace sidebar links do not prefetch | Each prefetch is a full dynamic render; under E2E load it multiplied server work several times | DESIGN_SYSTEM §6 |
 
+## M3a results (2026-12-11)
+
+| Topic | Result |
+|---|---|
+| Follow-ups (own commit `daa4de6`) | `/invite` strips the fragment with an inline nonce script before hydration (J2 asserts it at the first `DOMContentLoaded`); CI cancels superseded runs except on `main` |
+| Database | Migration `0004_messaging`: `conversations`, `conversation_members`, `messages`, `message_mentions`, the `invitation_channels` → `conversations` key, and the default-channel backfill; every constraint asserted in `messaging-schema.int.test.ts` |
+| Lock order | organization → workspace → conversations ascending (ARCHITECTURE §8.1, repeated at every lock helper); sends lock only the conversation row |
+| Policy | PERMISSIONS §4.2 in `@syncspace/authz`; the matrix test generates 656 cases |
+| Endpoints | The 20 endpoints of API §4.5 and §4.6 (47 in the catalogue), each with a contract, a policy check, the error envelope, `no-store`, its rate class and generated cross-tenant, private-channel and guest negatives |
+| Invitations | Guest invitations require channel grants; acceptance joins the default channel (members) or the live granted channels (guests); FR-014 complete |
+| Events | Protocol events published to `rt:conv:*`, `rt:ws:*`, `rt:user:*` and `rt:control` after commit only; `realtime.republish` (pg-boss, 15 retries with backoff) serves a failed publish from database state |
+
+**The send transaction**, in order (`packages/core/src/messaging/messages.ts`):
+
+1. `SELECT workspace_id FROM conversations WHERE id = $1 AND deleted_at IS NULL`
+   (outside the transaction; no row → `404`).
+2. `BEGIN`.
+3. `SELECT … FROM conversations WHERE workspace_id = $1 AND id = $2 AND
+   deleted_at IS NULL FOR UPDATE` — the only lock; concurrent sends queue here.
+4. Policy facts and `message.send` (not a member → `404`/`403`; archived →
+   `403 CONVERSATION_ARCHIVED`).
+5. `SELECT` by `(conversation_id, author_id, client_message_id)`: a row is
+   returned as `200` and nothing else happens.
+6. `UPDATE conversations SET last_sequence = last_sequence + 1,
+   last_message_sequence = last_sequence + 1, last_message_at = now()
+   RETURNING last_sequence`.
+7. `INSERT INTO messages` with `sequence = updated_sequence =` that value.
+8. `INSERT INTO message_mentions` for mentioned conversation members other
+   than the author.
+9. `UPDATE conversation_members SET last_read_sequence = greatest(…)` for
+   the author.
+10. `COMMIT`, then `PUBLISH rt:conv:{id}` (`message.created`, `seq`) and
+    `rt:user:{author}` (`read.updated`).
+
+**The sync query** (`GET /conversations/{id}/sync?after=N`): after the
+policy check, read `last_sequence`; if `last_sequence − N > 2000` answer
+`409 SYNC_RESET_REQUIRED`; otherwise
+`SELECT … FROM messages WHERE workspace_id = $1 AND conversation_id = $2 AND
+updated_sequence > $3 ORDER BY updated_sequence LIMIT $4 + 1`
+(`messages_conversation_updated_idx`), with `hasMore` from the extra row.
+
+Deviations and choices, all recorded where they apply:
+
+| Deviation or choice | Reason | Recorded in |
+|---|---|---|
+| The sync endpoint is `/sync`, not `/changes` as the M3a brief called it | API.md and ADR 0009 already specified `/sync` | API §4.6 |
+| Unread counts are exact, without the server cap of 100 that ADR 0009 mentioned | The brief asked for a display-only cap on the client; a long backlog costs a longer index-only scan | ADR 0009 note, SCHEMA §4.13, API §4.5 |
+| Mentions are stored for conversation members only, never the author | API.md said "anyone with `conversation.read`", which would include previewers of a public channel | API §4.6, SCHEMA §4.14 |
+| `mentions.fanout` is not enqueued | Notifications are M5 | API §4.6, ARCHITECTURE §7.1 |
+| History also pages forward (`after`); `lastReadSequence` is `null` for a previewer | Needed to read forward from a position; a non-member has no read position | API §4.5, §4.6 |
+| Extra checks: `conversations_dm_key_format`, `_default_public_channel`, `_sequences` | Invalid states unrepresentable | SCHEMA §4.11 |
+| A repeated `clientMessageId` is found under the lock before the counter moves | API.md described a unique violation and rollback; a lookup consumes no sequence. The unique index stays as the backstop | API §4.6, SCHEMA §4.13 |
+| Republish happens on a failed publish only, for sequenced message events | Unsequenced events are recovered by refetch on reconnect and the 60 s sweep | REALTIME_PROTOCOL §6.5 |
+| A demoted member keeps the default channel; an owner's repeated claim re-sends `workspace.role_changed` | Explicit rows stay (PERMISSIONS §5); the event is a harmless re-check | `packages/core/src/tenancy/workspaces.ts` |
+| `session.revoked` is not published yet | It needs the gateway | REALTIME_PROTOCOL §6.5 |
+
+Known limits, for M3b and MR:
+
+- A process crash between `COMMIT` and `PUBLISH` loses the event without a
+  republish job; clients recover by gap detection and resync.
+- The per-user limit of 500 conversation memberships is checked without a
+  user-level lock, so concurrent joins could exceed it by a few.
+- The J2 fragment assertion was not negative-tested (removing the script to
+  watch it fail needs a rebuild).
+- `pnpm audit` reports one moderate advisory in a development-only
+  dependency (esbuild inside drizzle-kit), below the CI threshold.
+
 ## Decisions
 
 All fourteen default architecture decisions were confirmed and recorded as
@@ -246,7 +322,7 @@ Refinements made inside those decisions during Phase 0:
 |---|---|---|
 | 1 | Durable writes (send, edit, delete, mark read) go over REST; the WebSocket only delivers events and carries control frames | ADR 0007 |
 | 2 | Edits and deletions also consume a conversation sequence number; each message has `sequence` and `updated_sequence`, so one "changed after N" query resyncs everything | ADR 0009 |
-| 3 | Unread counts are exact counts (index-only scan, capped at 99+), not sequence subtraction | ADR 0009, SCHEMA §4.13 |
+| 3 | Unread counts are exact counts (index-only scan; shown as "99+" by the client since M3a), not sequence subtraction | ADR 0009, SCHEMA §4.13 |
 | 4 | Channels, DMs and group DMs share one `conversations` table | SCHEMA §4.11 |
 | 5 | Tickets live in Redis (hash only, 30 s, `GETDEL`), sent in the first frame, bound to session and audience | ADR 0008 |
 | 6 | Revocation on live connections = push control events + 60 s pull revalidation | REALTIME_PROTOCOL §9 |
@@ -323,15 +399,16 @@ None blocks M1 – M5.
 
 ## Next task
 
-**M3 — messaging and realtime delivery**: channels and DMs
-(`conversations`, `conversation_members`, `messages`, `message_mentions`),
-the realtime gateway with tickets and the event envelope, the default
-channel, guest invitations with channel grants (`invitation_channels` and its
-`conversations` key), and the `session.revoked` and membership events
-deferred from M1b and M2.
+**M3b — the realtime gateway** (`apps/realtime`): connection tickets
+(API §4.9), the `/ws` handshake and envelope, subscribe with per-topic
+authorization through `@syncspace/authz`, relaying the Redis channels that
+`web` publishes since M3a, heartbeat, limits and close codes, control
+events and the 60 s revalidation sweep (batched queries; record the cost
+for 500 subscriptions), and `session.revoked`. Then M3c: the messaging UI.
 
-Read first: `CLAUDE.md`, ROADMAP M3, ADR 0007–0009, REALTIME_PROTOCOL,
-SCHEMA §4.10–§4.15, API §4.5–§4.6 and §4.9, PERMISSIONS §4.2.
+Read first: `CLAUDE.md`, ROADMAP M3 (criteria 9–12, 15, 18), ADR 0007,
+0008 and 0011, REALTIME_PROTOCOL §1–§11 and §13–§15, API §4.9,
+`packages/contracts/src/realtime/v1/events.ts`.
 
 Before starting: `docker compose -f infra/docker/compose.yaml up -d --wait`
-and `pnpm db:migrate`.
+and `pnpm db:migrate`. E2E on this machine: `--workers=2`.
