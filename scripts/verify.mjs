@@ -2,7 +2,7 @@
 //   typecheck → lint → check:docs → test:unit
 // Each step runs as its own pnpm script. The first failure stops the run and
 // becomes this script's exit code, so `pnpm verify` exits 0 only when every
-// step passed. Usage: `pnpm verify`, then check its exit code, then push.
+// step passed. `pnpm push` (scripts/push.mjs) runs this and pushes only on 0.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 

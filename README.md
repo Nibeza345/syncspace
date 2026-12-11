@@ -37,6 +37,7 @@ pnpm dev                              # web :3000, realtime :4001, worker :4002
 | `pnpm build` | Builds the packages, `realtime`, `worker` and the Next.js app |
 | `pnpm --filter @syncspace/web start` | Runs the built web app behind its custom server (`apps/web/server/main.ts`) |
 | `pnpm verify` | The gate before every push: typecheck, lint, check:docs and unit tests, stopping at the first failure with its exit code |
+| `pnpm push` | The only way to push: runs `pnpm verify` and then `git push` only if the gate exited 0 (arguments go to `git push`) |
 | `pnpm check:docs` | Checks that the docs agree with each other and with the error-code contract |
 | `pnpm secret-scan` | Scans files for credential-shaped strings |
 | `docker build -f infra/docker/Dockerfile --target web .` | Builds one image; targets are `web`, `realtime`, `worker` |

@@ -62,11 +62,10 @@ milestone and the next task. Then read the documents that task touches.
 - Clear scoped commits in Conventional Commits style, for example
   `docs(architecture): add system design` or `feat(messaging): add resync endpoint`.
 - If a remote named `origin` exists, push `main` normally. Do not create remotes.
-- Push only after `pnpm verify` (typecheck, lint, check:docs, unit tests) has
-  exited 0. Run it as its own command, check its exit code, and only then run
-  the push as a separate command. Never chain a push after the gates with `;`,
-  and never let a push depend on the exit code of anything other than the gate
-  itself (for example a `grep` or `tail` of its output).
+- Push only with `pnpm push` (`scripts/push.mjs`): it runs `pnpm verify`
+  (typecheck, lint, check:docs, unit tests) and runs `git push` only if the
+  gate itself exited 0. Never run `git push` directly, and never chain a
+  push after anything else with `;`, `&&` or a pipe.
 
 ## Quality gates
 

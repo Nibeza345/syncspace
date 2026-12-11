@@ -23,6 +23,7 @@
     "secret-scan": "node scripts/secret-scan.mjs",
     "check:docs": "node scripts/check-docs.mjs",
     "verify": "node scripts/verify.mjs",
+    "push": "node scripts/push.mjs",
     "clean": "node scripts/clean.mjs"
   },
   "devDependencies": {

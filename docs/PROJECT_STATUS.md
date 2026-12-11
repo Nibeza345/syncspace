@@ -423,6 +423,7 @@ Findings and known limits, for M3c and MR:
 
 | # | Follow-up | Result | Where |
 |---|---|---|---|
+| 2 | `pnpm push` is the only way to push | `scripts/push.mjs` runs `scripts/verify.mjs` and runs `git push` only when the gate exited 0; arguments go to `git push`. Checked by hand with a badly formatted file in the tree: lint failed, the script printed "nothing was pushed" and exited 1 | `scripts/push.mjs`, `package.json`, CLAUDE.md "Git rules", README |
 | 3 | The sweep's three statements run on one connection | `revalidate` checks one connection out of the pool (`withConnection`) and runs the session, workspace and conversation statements on it in turn; under `Promise.all` one sweep held three pool connections. The test wraps every pooled client and asserts three statements and that the pool never opened a second connection | `apps/realtime/src/sweeps/revalidate.ts`, `packages/db/src/client.ts`, `gateway-sweep.int.test.ts`, REALTIME_PROTOCOL §9 |
 
 Sweep cost re-measured on the development machine after the change (30
