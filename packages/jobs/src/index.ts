@@ -13,9 +13,30 @@ export const JOBS_SCHEMA = "pgboss";
 export const QUEUES = {
   /** No-op job that proves the worker wiring end to end. */
   heartbeat: "system.heartbeat",
+  /** Deletes invitations more than 90 days past expiry or revocation (SCHEMA §4.9). */
+  invitationsPurge: "invitations.purge",
 } as const;
 
 export type QueueName = (typeof QUEUES)[keyof typeof QUEUES];
+
+/**
+ * Recurring jobs (ADR 0012): pg-boss schedules, which fire once per tick
+ * however many worker instances run. Times are UTC.
+ */
+export const SCHEDULES: readonly { queue: QueueName; cron: string; tz: string }[] = [
+  { queue: QUEUES.invitationsPurge, cron: "17 3 * * *", tz: "UTC" },
+];
+
+/**
+ * Registers every schedule (an upsert, so safe on each start). Runs in the
+ * worker as the application role: it writes rows in `pgboss.schedule`,
+ * which is DML.
+ */
+export async function registerSchedules(jobs: JobsClient): Promise<void> {
+  for (const { queue, cron, tz } of SCHEDULES) {
+    await jobs.schedule(queue, cron, null, { tz });
+  }
+}
 
 export interface JobsClientOptions {
   connectionString: string;
@@ -36,6 +57,10 @@ export function createJobsClient(options: JobsClientOptions): JobsClient {
     schema: JOBS_SCHEMA,
     migrate: false,
     createSchema: false,
+    // Index rebuilds (REINDEX INDEX CONCURRENTLY) need index ownership, which
+    // the DML-only application role does not have. They are an owner task
+    // (`getReindexCommands()` lists them); the rest of maintenance is DML.
+    reindex: false,
   });
 }
 

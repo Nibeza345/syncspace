@@ -1,7 +1,8 @@
 import { closeRedisClient, createRedisClient, pingRedis } from "@syncspace/bus";
 import { loadDotEnvIfPresent, loadEnvOrExit, workerEnvSchema } from "@syncspace/config";
-import { closePool, createPool, pingDatabase } from "@syncspace/db";
-import { createJobsClient, QUEUES } from "@syncspace/jobs";
+import { purgeOldInvitations } from "@syncspace/core";
+import { closePool, createDatabase, createPool, pingDatabase } from "@syncspace/db";
+import { createJobsClient, QUEUES, registerSchedules } from "@syncspace/jobs";
 import {
   closeServer,
   createHealthServer,
@@ -22,6 +23,7 @@ const pool = createPool(
   { connectionString: env.DATABASE_URL, applicationName: SERVICE, max: 2 },
   (error) => logger.warn({ err: error }, "postgres pool error"),
 );
+const db = createDatabase(pool);
 const redis = createRedisClient({ url: env.REDIS_URL, connectionName: SERVICE }, (error) =>
   logger.debug({ err: error }, "redis connection error"),
 );
@@ -63,6 +65,13 @@ async function startJobs(): Promise<void> {
   });
   const jobId = await jobs.send(QUEUES.heartbeat, { at: new Date().toISOString() });
   logger.info({ queue: QUEUES.heartbeat, jobId }, "heartbeat job enqueued");
+  // Idempotent: deleting rows already past the retention window.
+  await jobs.work(QUEUES.invitationsPurge, async () => {
+    const deleted = await purgeOldInvitations(db);
+    logger.info({ queue: QUEUES.invitationsPurge, deleted }, "old invitations purged");
+  });
+  await registerSchedules(jobs);
+  logger.info({ queue: QUEUES.invitationsPurge }, "schedules registered");
 }
 
 try {

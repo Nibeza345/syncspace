@@ -11,11 +11,12 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@syncspace/config": "workspace:*",
-    "@syncspace/observability": "workspace:*",
-    "@syncspace/db": "workspace:*",
     "@syncspace/bus": "workspace:*",
-    "@syncspace/jobs": "workspace:*"
+    "@syncspace/config": "workspace:*",
+    "@syncspace/core": "workspace:*",
+    "@syncspace/db": "workspace:*",
+    "@syncspace/jobs": "workspace:*",
+    "@syncspace/observability": "workspace:*"
   },
   "devDependencies": {
     "@syncspace/testing": "workspace:*"

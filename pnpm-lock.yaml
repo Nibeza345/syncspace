@@ -317,6 +317,9 @@ importers:
       '@syncspace/config':
         specifier: workspace:*
         version: link:../../packages/config
+      '@syncspace/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@syncspace/db':
         specifier: workspace:*
         version: link:../../packages/db
