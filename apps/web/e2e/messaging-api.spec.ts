@@ -229,3 +229,32 @@ test.describe("messaging API", () => {
     );
   });
 });
+
+test.describe("characters the database cannot hold", () => {
+  test("a NUL character in a body or a query string is refused with 400, never a 500", async () => {
+    const owner = await signedInUser("nul");
+    const tenant = await createTenant(owner.client);
+    const listed = (await (
+      await owner.client.get(`/api/v1/workspaces/${tenant.workspaceId}/conversations`)
+    ).json()) as { data: { conversation: { id: string } }[] };
+    const general = listed.data[0]?.conversation.id ?? "";
+    const nul = String.fromCharCode(0);
+
+    const sent = await owner.client.post(`/api/v1/conversations/${general}/messages`, {
+      data: { clientMessageId: randomUUID(), body: `before${nul}after` },
+    });
+    expect(sent.status()).toBe(400);
+    expect(((await sent.json()) as { error: { code: string } }).error.code).toBe("BAD_REQUEST");
+    expect(await countMessages(general)).toBe(0);
+
+    const topic = await owner.client.patch(`/api/v1/conversations/${general}`, {
+      data: { topic: `a${nul}b` },
+    });
+    expect(topic.status()).toBe(400);
+
+    const searched = await owner.client.get(
+      `/api/v1/workspaces/${tenant.workspaceId}/channels?query=gen%00`,
+    );
+    expect(searched.status()).toBe(400);
+  });
+});

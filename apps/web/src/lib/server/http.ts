@@ -195,6 +195,21 @@ export function fieldErrors(error: z.ZodError): Record<string, string> {
 }
 
 /**
+ * Whether any string or key in a JSON value contains U+0000. PostgreSQL
+ * `text` and `jsonb` cannot hold that character and no field of this API has
+ * a use for it, so a body with one is refused before it reaches a query
+ * (where it would surface as a 500).
+ */
+export function containsNul(value: unknown): boolean {
+  if (typeof value === "string") return value.includes("\u0000");
+  if (Array.isArray(value)) return value.some(containsNul);
+  if (typeof value === "object" && value !== null) {
+    return Object.entries(value).some(([key, item]) => key.includes("\u0000") || containsNul(item));
+  }
+  return false;
+}
+
+/**
  * Reads a JSON body of at most 64 KiB and validates it with a contract
  * schema: `413`, `400` for a wrong content type or malformed JSON, `422`
  * with `details.fields` for a body that fails the schema.
@@ -213,6 +228,9 @@ export async function readJson<S extends z.ZodType>(
     parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     throw new HttpError("BAD_REQUEST", "The request body is not valid JSON.");
+  }
+  if (containsNul(parsed)) {
+    throw new HttpError("BAD_REQUEST", "The request body contains a NUL character (U+0000).");
   }
   const result = schema.safeParse(parsed);
   if (!result.success) {

@@ -68,7 +68,7 @@ are bounded by a hard product limit stated on the endpoint.
 
 | HTTP | `code` | Meaning |
 |---|---|---|
-| 400 | `BAD_REQUEST` | Malformed JSON, wrong content type |
+| 400 | `BAD_REQUEST` | Malformed JSON, wrong content type, or a NUL character (U+0000) anywhere in the body or the query string (PostgreSQL text cannot hold it) |
 | 401 | `UNAUTHENTICATED` | No valid session |
 | 403 | `FORBIDDEN` | Visible resource, missing permission |
 | 403 | `CSRF_REJECTED` | Missing or foreign `Origin` |

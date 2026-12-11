@@ -5,6 +5,7 @@ import {
   assertSameOrigin,
   baseHeaders,
   clientIpOf,
+  containsNul,
   fieldErrors,
   HttpError,
   jsonResponse,
@@ -100,6 +101,9 @@ export function apiRoute<P extends string = never>(
 /** Parses the query string with a contract schema: `422` with `details.fields`. */
 export function readQuery<S extends z.ZodType>(request: Request, schema: S): z.output<S> {
   const query = Object.fromEntries(new URL(request.url).searchParams);
+  if (containsNul(query)) {
+    throw new HttpError("BAD_REQUEST", "The query string contains a NUL character (U+0000).");
+  }
   const result = schema.safeParse(query);
   if (!result.success) {
     throw new HttpError("VALIDATION_FAILED", "Query parameters are invalid.", {
