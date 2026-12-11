@@ -360,9 +360,12 @@ describe("cost", () => {
       const body = make(4000);
       expect(body.length).toBeLessThanOrEqual(4000);
       expect(body.length).toBeGreaterThanOrEqual(3990);
-      // Warm up, then measure parsing and rendering together.
+      // Warm up, then measure parsing and rendering together. The best of
+      // five runs is the cost of the code; a single run also measures
+      // whatever else the machine is doing (the integration suites run
+      // beside this one).
       html(body);
-      const elapsed = timeOf(() => html(body));
+      const elapsed = Math.min(...Array.from({ length: 5 }, () => timeOf(() => html(body))));
       // A typical message takes well under a millisecond; 50 ms is two orders
       // of magnitude of room and still far below anything a reader would notice.
       expect(elapsed, `${name}: ${elapsed.toFixed(2)} ms`).toBeLessThan(50);
