@@ -128,6 +128,82 @@ describe("import boundaries (ARCHITECTURE §5)", { timeout: 60_000 }, () => {
     );
   });
 
+  it("no HTML string becomes markup anywhere in apps/web/src", async () => {
+    const bad = [
+      [
+        "apps/web/src/features/messaging/bad.tsx",
+        "export const X = ({ html }: { html: string }) => (\n  <div dangerouslySetInnerHTML={{ __html: html }} />\n);\n",
+      ],
+      [
+        "apps/web/src/features/messaging/bad.ts",
+        'import { createElement } from "react";\nexport const x = (html: string) =>\n  createElement("div", { dangerouslySetInnerHTML: { __html: html } });\n',
+      ],
+      [
+        "apps/web/src/features/messaging/bad.ts",
+        "export const x = (el: HTMLElement, html: string) => {\n  el.innerHTML = html;\n};\n",
+      ],
+      [
+        "apps/web/src/features/messaging/bad.ts",
+        'export const x = (el: HTMLElement, html: string) => {\n  el["innerHTML"] = html;\n};\n',
+      ],
+      [
+        "apps/web/src/components/ui/bad.ts",
+        "export const x = (el: HTMLElement, html: string) => {\n  el.outerHTML = html;\n};\n",
+      ],
+      [
+        "apps/web/src/lib/bad.ts",
+        'export const x = (el: HTMLElement, html: string) => el.insertAdjacentHTML("beforeend", html);\n',
+      ],
+      ["apps/web/src/lib/bad.ts", "export const x = (html: string) => document.write(html);\n"],
+      [
+        "apps/web/src/lib/bad.ts",
+        'export const x = (html: string) => new DOMParser().parseFromString(html, "text/html");\n',
+      ],
+      [
+        "apps/web/src/lib/bad.ts",
+        "export const x = (html: string) => document.createRange().createContextualFragment(html);\n",
+      ],
+      // A server component is no exception.
+      [
+        "apps/web/src/app/(app)/w/[workspaceId]/page.tsx",
+        'export default function Page() {\n  return <p dangerouslySetInnerHTML={{ __html: "<b>x</b>" }} />;\n}\n',
+      ],
+    ] as const;
+    for (const [path, code] of bad) {
+      expect((await violations(path, code)).join("\n"), code).toMatch(/syncspace\/no-inner-html/);
+    }
+
+    // The listed exceptions: a nonce script whose content is a constant.
+    const nonceScript =
+      "const THEME_SCRIPT = \"document.documentElement.dataset.theme = 'dark';\";\nexport default function Layout({ nonce }: { nonce: string }) {\n  return <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />;\n}\n";
+    for (const path of ["apps/web/src/app/layout.tsx", "apps/web/src/app/(auth)/invite/page.tsx"]) {
+      expect(await violations(path, nonceScript), path).toEqual([]);
+    }
+    // The same code in any other file is refused…
+    expect((await violations("apps/web/src/app/(app)/layout.tsx", nonceScript)).join("\n")).toMatch(
+      /syncspace\/no-inner-html/,
+    );
+    // …and in a listed file, anything but such a script is refused too.
+    const inListedFile = [
+      "export default function Layout({ html }: { html: string }) {\n  return <div dangerouslySetInnerHTML={{ __html: html }} />;\n}\n",
+      "export default function Layout({ html }: { html: string }) {\n  return <script dangerouslySetInnerHTML={{ __html: html }} />;\n}\n",
+      'export default function Layout({ nonce, name }: { nonce: string; name: string }) {\n  return <script nonce={nonce} dangerouslySetInnerHTML={{ __html: `var a = "${name}"` }} />;\n}\n',
+    ];
+    for (const code of inListedFile) {
+      expect((await violations("apps/web/src/app/layout.tsx", code)).join("\n"), code).toMatch(
+        /syncspace\/no-inner-html/,
+      );
+    }
+
+    // Ordinary code that only looks similar is fine.
+    expect(
+      await violations(
+        "apps/web/src/lib/ok.ts",
+        'export const x = (stream: { write(chunk: string): void }) => stream.write("a");\nexport const y = (el: HTMLElement, text: string) => {\n  el.textContent = text;\n};\n',
+      ),
+    ).toEqual([]);
+  });
+
   it("browser code may import @syncspace/contracts", async () => {
     expect(
       await violations(

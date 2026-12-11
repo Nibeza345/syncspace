@@ -208,6 +208,119 @@ const syncspacePlugin = {
         };
       },
     },
+    // No HTML string ever becomes markup in the web app (THREAT_MODEL: stored
+    // XSS). User content is rendered as React text children only. The rule
+    // forbids every way to hand a string to the HTML parser:
+    // `dangerouslySetInnerHTML` (as a JSX attribute or a props key),
+    // `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write(ln)`,
+    // `createContextualFragment`, `DOMParser#parseFromString` and
+    // `setHTMLUnsafe`. The only exception is a `<script nonce=…>` whose
+    // content is a constant of our own, in the files listed in `allow`.
+    "no-inner-html": {
+      meta: {
+        type: "problem",
+        schema: [
+          {
+            type: "object",
+            properties: { allow: { type: "array", items: { type: "string" } } },
+            additionalProperties: false,
+          },
+        ],
+        messages: {
+          forbidden:
+            "'{{name}}' turns a string into markup. Render text as React children; HTML is never parsed or injected in apps/web/src.",
+          notNonceScript:
+            "In this file dangerouslySetInnerHTML is allowed only on a <script nonce={…}> with an identifier (a constant) as its content.",
+        },
+      },
+      create(context) {
+        const filename = context.filename.replaceAll("\\", "/");
+        const allow = context.options[0]?.allow ?? [];
+        const allowedFile = allow.some((suffix) => filename.endsWith(`/${suffix}`));
+        const SINK_PROPERTIES = new Set(["innerHTML", "outerHTML"]);
+        const SINK_METHODS = new Set([
+          "insertAdjacentHTML",
+          "write",
+          "writeln",
+          "createContextualFragment",
+          "parseFromString",
+          "setHTMLUnsafe",
+          "parseHTMLUnsafe",
+        ]);
+        const nameOfKey = (node) =>
+          node.type === "Identifier"
+            ? node.name
+            : node.type === "Literal" && typeof node.value === "string"
+              ? node.value
+              : null;
+        const isNonceScript = (attribute) => {
+          const element = attribute.parent;
+          if (element?.type !== "JSXOpeningElement") return false;
+          if (element.name.type !== "JSXIdentifier" || element.name.name !== "script") return false;
+          const hasNonce = element.attributes.some(
+            (other) => other.type === "JSXAttribute" && other.name.name === "nonce",
+          );
+          // The content must be `{{ __html: SOME_CONSTANT }}`: never an expression built here.
+          const value = attribute.value;
+          const object = value?.type === "JSXExpressionContainer" ? value.expression : undefined;
+          const html =
+            object?.type === "ObjectExpression" && object.properties.length === 1
+              ? object.properties[0]
+              : undefined;
+          const constant =
+            html?.type === "Property" &&
+            nameOfKey(html.key) === "__html" &&
+            html.value.type === "Identifier";
+          return hasNonce && constant;
+        };
+        return {
+          JSXAttribute(node) {
+            if (node.name.name !== "dangerouslySetInnerHTML") return;
+            if (allowedFile) {
+              if (!isNonceScript(node)) context.report({ node, messageId: "notNonceScript" });
+              return;
+            }
+            context.report({
+              node,
+              messageId: "forbidden",
+              data: { name: "dangerouslySetInnerHTML" },
+            });
+          },
+          Property(node) {
+            const name = node.computed ? null : nameOfKey(node.key);
+            if (
+              name === "dangerouslySetInnerHTML" ||
+              name === "innerHTML" ||
+              name === "outerHTML"
+            ) {
+              context.report({ node, messageId: "forbidden", data: { name } });
+            }
+          },
+          MemberExpression(node) {
+            const name = node.computed
+              ? node.property.type === "Literal"
+                ? node.property.value
+                : null
+              : node.property.name;
+            if (typeof name !== "string") return;
+            if (SINK_PROPERTIES.has(name) || name === "dangerouslySetInnerHTML") {
+              context.report({ node, messageId: "forbidden", data: { name } });
+              return;
+            }
+            const called = node.parent?.type === "CallExpression" && node.parent.callee === node;
+            if (!called || !SINK_METHODS.has(name)) return;
+            // `write` is a common method name: only `document.write(ln)` is the sink.
+            if (
+              (name === "write" || name === "writeln") &&
+              !(node.object.type === "Identifier" && node.object.name === "document")
+            ) {
+              return;
+            }
+            context.report({ node, messageId: "forbidden", data: { name } });
+          },
+        };
+      },
+    },
     // A relative import may not leave its own workspace package, which would
     // bypass the name-based rules above.
     "workspace-relative-imports": {
@@ -269,7 +382,15 @@ export default tseslint.config(
   {
     files: ["apps/web/src/**/*.{ts,tsx}"],
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
-    rules: { "syncspace/client-imports": "error" },
+    rules: {
+      "syncspace/client-imports": "error",
+      // The two files whose nonce scripts must run before React does: the
+      // theme script and the invitation-fragment script. Nothing else.
+      "syncspace/no-inner-html": [
+        "error",
+        { allow: ["apps/web/src/app/layout.tsx", "apps/web/src/app/(auth)/invite/page.tsx"] },
+      ],
+    },
   },
   // Role comparisons belong to the policy module (ROADMAP M2 risk table).
   {
