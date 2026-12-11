@@ -18,7 +18,15 @@ export async function requirePageSession(): Promise<CurrentSession> {
   return current;
 }
 
-/** For the sign-in and sign-up pages: a signed-in visitor goes to the app. */
-export async function redirectIfSignedIn(): Promise<void> {
-  if ((await pageSession()) !== null) redirect("/home");
+/** Pages sign-in and sign-up may return to (no credential is ever in the URL). */
+const NEXT_PATHS = ["/invite"];
+
+/**
+ * For the sign-in and sign-up pages: a signed-in visitor goes to the allowed
+ * `next` page, else to the app.
+ */
+export async function redirectIfSignedIn(next?: string | string[]): Promise<void> {
+  if ((await pageSession()) === null) return;
+  const target = typeof next === "string" && NEXT_PATHS.includes(next) ? next : "/home";
+  redirect(target);
 }

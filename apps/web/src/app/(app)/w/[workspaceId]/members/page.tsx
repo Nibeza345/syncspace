@@ -17,6 +17,8 @@ export default async function WorkspaceMembersPage({
       workspaceName={workspace.name}
       currentUserId={current.user.id}
       canLeave={workspace.permissions.includes("workspace.leave")}
+      canInvite={workspace.permissions.includes("invitation.create")}
+      canListInvitations={workspace.permissions.includes("invitation.list")}
     />
   );
 }

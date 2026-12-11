@@ -16,6 +16,8 @@ import { EmptyState, Skeleton } from "@/components/ui/feedback";
 import { useToast } from "@/components/ui/toast";
 import { callApi, describeError } from "../api-client";
 import { FormAlert } from "../form-alert";
+import { InviteDialog } from "../invitations/invite-dialog";
+import { PeopleTabs } from "../invitations/people-tabs";
 import { ChooseRoleDialog, ConfirmDialog, ROLE_LABELS } from "./dialogs";
 
 type State =
@@ -94,11 +96,15 @@ export function MembersPage({
   workspaceName,
   currentUserId,
   canLeave,
+  canInvite,
+  canListInvitations,
 }: {
   workspaceId: string;
   workspaceName: string;
   currentUserId: string;
   canLeave: boolean;
+  canInvite: boolean;
+  canListInvitations: boolean;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -185,8 +191,18 @@ export function MembersPage({
           <h1 className="text-xl font-semibold tracking-tight">Members</h1>
           <p className="text-base text-ink-muted">People in {workspaceName}.</p>
         </div>
-        {canLeave && <Button onClick={() => setLeaving(true)}>Leave workspace</Button>}
+        <div className="flex flex-wrap gap-2">
+          {canLeave && <Button onClick={() => setLeaving(true)}>Leave workspace</Button>}
+          {canInvite && (
+            <InviteDialog
+              workspaceId={workspaceId}
+              workspaceName={workspaceName}
+              trigger={<Button variant="primary">Invite people</Button>}
+            />
+          )}
+        </div>
       </div>
+      <PeopleTabs workspaceId={workspaceId} showInvitations={canListInvitations} />
 
       {state.status === "loading" && (
         <div aria-busy="true" className="flex flex-col gap-3">
@@ -205,7 +221,7 @@ export function MembersPage({
         </div>
       )}
       {state.status === "ready" && state.members.length === 0 && (
-        <EmptyState title="No members to show" description="Invitations arrive soon." />
+        <EmptyState title="No members to show" description="Invite people with a link." />
       )}
       {state.status === "ready" && state.members.length > 0 && (
         <>

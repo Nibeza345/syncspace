@@ -85,6 +85,37 @@ for (const theme of ["light", "dark"] as const) {
     await page.goto(`/w/${data.workspace.id}/members`);
     await expect(page.getByRole("list", { name: "Members" }).getByRole("listitem")).toHaveCount(4);
     await shot("members");
+
+    // The invite dialog showing a fresh link (viewport only: the dialog).
+    await page.getByRole("button", { name: "Invite people" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create link" }).click();
+    const linkField = page.getByRole("dialog").getByLabel("Invitation link");
+    await expect(linkField).toBeVisible();
+    const link = await linkField.inputValue();
+    await page.screenshot({ path: `${OUT_DIR}invite-dialog-${theme}.png`, animations: "disabled" });
+
+    // The /invite preview, for someone signed in who is not yet a member.
+    const visitor = await browser.newContext({
+      baseURL: MAIN_URL,
+      colorScheme: theme,
+      reducedMotion: "reduce",
+      viewport: { width: 1280, height: 860 },
+      extraHTTPHeaders: { "X-Forwarded-For": uniqueIp() },
+    });
+    const joined = await visitor.request.post("/api/auth/sign-up/email", {
+      headers: { Origin: MAIN_URL },
+      data: { name: "Priya Nair", email: uniqueEmail("priya"), password: newPassword() },
+    });
+    expect(joined.status()).toBe(200);
+    const visitorPage = await visitor.newPage();
+    await visitorPage.goto(link);
+    await expect(visitorPage.getByRole("button", { name: "Join workspace" })).toBeVisible();
+    await visitorPage.screenshot({
+      path: `${OUT_DIR}invite-preview-${theme}.png`,
+      fullPage: true,
+      animations: "disabled",
+    });
+    await visitor.close();
     await context.close();
   });
 }

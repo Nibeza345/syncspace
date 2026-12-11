@@ -6,8 +6,15 @@ import { redirectIfSignedIn } from "@/lib/server/page-session";
 
 export const metadata: Metadata = { title: "Sign in" };
 
-export default async function SignInPage() {
-  await redirectIfSignedIn();
+export default async function SignInPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ next?: string | string[] }>;
+}) {
+  const { next } = await searchParams;
+  await redirectIfSignedIn(next);
+  // Keep the way back to an invitation across the two pages.
+  const suffix = next === "/invite" ? "?next=/invite" : "";
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-1">
@@ -18,7 +25,7 @@ export default async function SignInPage() {
         <SignInForm />
       </Surface>
       <p className="text-base text-ink-muted">
-        New to SyncSpace? <Link href="/sign-up">Create an account</Link>
+        New to SyncSpace? <Link href={`/sign-up${suffix}`}>Create an account</Link>
       </p>
     </div>
   );

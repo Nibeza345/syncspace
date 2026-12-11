@@ -1,21 +1,24 @@
 "use client";
 
 import { PASSWORD_MIN_LENGTH } from "@syncspace/contracts";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { FormField, Input } from "@/components/ui/form";
 import { callApi } from "../api-client";
+import { safeNextPath } from "../invitations/storage";
 import { FormAlert } from "../form-alert";
 import { useApiForm } from "../form-state";
 
 /** Where a signed-in user lands. */
 export const HOME_PATH = "/home";
 
+/** After signing in: back to an allowed `next` page (the invitation), else home. */
 function useSignedInRedirect() {
   const router = useRouter();
+  const next = safeNextPath(useSearchParams().get("next"));
   return () => {
-    router.replace(HOME_PATH);
+    router.replace(next ?? HOME_PATH);
     router.refresh();
   };
 }

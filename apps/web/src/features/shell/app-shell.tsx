@@ -16,6 +16,7 @@ import {
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { useToast } from "@/components/ui/toast";
 import { callApi, describeError } from "../api-client";
+import { clearStoredInvitation } from "../invitations/storage";
 import { Brand } from "./brand";
 
 export interface ShellUser {
@@ -38,6 +39,8 @@ export function AccountMenu({ user }: { user: ShellUser }) {
       });
       return;
     }
+    // A pending invitation belongs to the person who opened it.
+    clearStoredInvitation();
     router.replace("/sign-in");
     router.refresh();
   }

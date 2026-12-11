@@ -92,7 +92,11 @@ function WorkspaceSwitcher({
               const current = item.id === workspace.id;
               return (
                 <DropdownMenuItem key={item.id} asChild>
-                  <NextLink href={`/w/${item.id}`} aria-current={current ? "page" : undefined}>
+                  <NextLink
+                    href={`/w/${item.id}`}
+                    prefetch={false}
+                    aria-current={current ? "page" : undefined}
+                  >
                     <span className="flex-1 truncate">{item.name}</span>
                     {current && (
                       <svg viewBox="0 0 16 16" className="size-4" fill="none" aria-hidden="true">
@@ -113,7 +117,9 @@ function WorkspaceSwitcher({
         ))}
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
-          <NextLink href="/onboarding">Create an organization</NextLink>
+          <NextLink href="/onboarding" prefetch={false}>
+            Create an organization
+          </NextLink>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -126,6 +132,9 @@ function NavLink({ href, children }: { href: string; children: ReactNode }) {
   return (
     <NextLink
       href={href}
+      // Every page here is rendered per request and never cached, so a
+      // prefetch is a full server render the user may never use.
+      prefetch={false}
       aria-current={active ? "page" : undefined}
       className={cn(
         "flex h-8 items-center rounded-md px-2 text-base",
