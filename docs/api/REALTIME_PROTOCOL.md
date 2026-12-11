@@ -485,9 +485,10 @@ applied contiguously.
 ### 10.3 Resync
 
 Resync is triggered by: a gap; a `subscribe` ack or a `conversation.head`
-whose `lastSequence` is ahead of `localSeq`; reconnect; the tab becoming visible after more than 30 s
-hidden; and an HTTP send response whose `sequence` is ahead of
-`localSeq + 1`.
+whose `lastSequence` is ahead of `localSeq`; reconnect; the tab regaining
+focus or becoming visible; and an HTTP send response whose `sequence` is
+ahead of `localSeq + 1`. While a resync is running, further triggers are
+folded into it.
 
 ```mermaid
 sequenceDiagram
@@ -651,4 +652,5 @@ of it changes `v`: the additions are compatible changes in the sense of §15.
 | §8 | Drain wait bounded by the shutdown budget; behaviour on Redis connection loss | Not stated before |
 | §11 | The per-user connection cap is per instance | Instances share only Redis pub/sub (ADR 0011) |
 | §10.1 | Backoff uses full jitter instead of ±50 %; immediate reconnects are limited to one per stable connection; no attempts while the browser is offline | With ±50 % every client of a restarted gateway waits at least half the step, so reconnects still arrive in waves; full jitter spreads them over the whole interval. The other two were not stated |
+| §10.3 | Resync on every return to the tab, not only after 30 s hidden | The 30 s threshold saved one small request per return and left a reader who glanced away looking at a list that might be stale; the request is one indexed read that usually returns nothing |
 | §16 | `organizations` and `organization_members` are read | Workspace policy facts include the organization role and its soft-deletion |

@@ -118,8 +118,10 @@ test.describe("journey J2: joining through an invitation link (M2 criterion 1)",
       await expect(page).toHaveURL(`${MAIN_URL}/invite`);
       await expect(page.getByRole("heading", { name: "Join Design" })).toBeVisible();
       await page.getByRole("button", { name: "Join workspace" }).click();
-      await expect(page).toHaveURL(new RegExp(`/w/${owner.workspaceId}$`));
-      await expect(page.getByRole("heading", { level: 1, name: "Design" })).toBeVisible();
+      // The new member lands in the workspace's default channel.
+      await expect(page).toHaveURL(new RegExp(`/w/${owner.workspaceId}/c/`));
+      await expect(page.getByRole("button", { name: /Workspace menu/ })).toContainText("Design");
+      await expect(page.getByRole("heading", { level: 1, name: "general" })).toBeVisible();
       expect(await page.evaluate((key) => sessionStorage.getItem(key), STORAGE_KEY)).toBeNull();
 
       // The owner sees the new member after a reload.

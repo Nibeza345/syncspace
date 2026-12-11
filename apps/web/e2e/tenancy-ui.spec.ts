@@ -76,9 +76,12 @@ test.describe("onboarding and the workspace shell", () => {
     await page.keyboard.press("Control+A");
     await page.keyboard.type("Alpha");
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/\/w\/[0-9a-f-]{36}$/);
-    await expect(page.getByRole("heading", { level: 1, name: "Alpha" })).toBeVisible();
-    const alphaUrl = page.url();
+    // The new workspace opens on its default channel.
+    await expect(page).toHaveURL(/\/w\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/);
+    await expect(page.getByRole("heading", { level: 1, name: "general" })).toBeVisible();
+    const switcher = page.getByRole("button", { name: /Workspace menu/ });
+    await expect(switcher).toContainText("Alpha");
+    const alphaId = new URL(page.url()).pathname.split("/")[2] ?? "";
 
     // A second workspace in the same organization.
     const me = await (await context.request.get("/api/v1/me")).json();
@@ -95,22 +98,21 @@ test.describe("onboarding and the workspace shell", () => {
     await page.reload();
 
     // Switch with the keyboard: open the switcher, arrow to Beta, Enter.
-    const switcher = page.getByRole("button", { name: /Switch workspace/ });
     await tabTo(page, switcher);
     await page.keyboard.press("Enter");
     await expect(page.getByRole("menu")).toBeVisible();
     const beta = page.getByRole("menuitem", { name: "Beta" });
     for (
       let i = 0;
-      i < 6 && !(await beta.evaluate((el) => el === document.activeElement));
+      i < 12 && !(await beta.evaluate((el) => el === document.activeElement));
       i += 1
     ) {
       await page.keyboard.press("ArrowDown");
     }
     await expect(beta).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(new RegExp(`/w/${betaId}$`));
-    await expect(page.getByRole("heading", { level: 1, name: "Beta" })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/w/${betaId}/c/`));
+    await expect(switcher).toContainText("Beta");
 
     // The last workspace is remembered.
     await expect
@@ -120,10 +122,9 @@ test.describe("onboarding and the workspace shell", () => {
       )
       .toBe(betaId);
     await page.goto("/home");
-    await expect(page).toHaveURL(new RegExp(`/w/${betaId}$`));
-    await page.goto(alphaUrl);
+    await expect(page).toHaveURL(new RegExp(`/w/${betaId}/c/`));
+    await page.goto(`/w/${alphaId}`);
     // The shell records the workspace once it has hydrated.
-    const alphaId = alphaUrl.split("/").at(-1);
     await expect
       .poll(
         async () =>
@@ -131,7 +132,7 @@ test.describe("onboarding and the workspace shell", () => {
       )
       .toBe(alphaId);
     await page.goto("/home");
-    await expect(page).toHaveURL(alphaUrl);
+    await expect(page).toHaveURL(new RegExp(`/w/${alphaId}/c/`));
     await context.close();
   });
 
@@ -159,7 +160,10 @@ test.describe("onboarding and the workspace shell", () => {
     await page.getByRole("button", { name: "Open navigation" }).click();
     const drawer = page.getByRole("dialog", { name: "Navigation" });
     await expect(drawer).toBeVisible();
-    await drawer.getByRole("link", { name: "Members" }).click();
+    // The conversations are in the drawer, and the workspace menu leads to the other pages.
+    await expect(drawer.getByRole("link", { name: /^general/ })).toBeVisible();
+    await drawer.getByRole("button", { name: /Workspace menu/ }).click();
+    await page.getByRole("menuitem", { name: "Members" }).click();
     await expect(page).toHaveURL(/\/members$/);
     await expect(drawer).toBeHidden();
     await context.close();
@@ -203,8 +207,10 @@ test.describe("members", () => {
       adminPage.getByRole("list", { name: "Members" }).getByRole("listitem"),
     ).toHaveCount(2);
     await expect(adminPage.getByRole("button", { name: "Actions for Olive Owner" })).toHaveCount(0);
-    await expect(adminPage.getByRole("link", { name: "Workspace settings" })).toHaveCount(0);
-    await expect(adminPage.getByRole("link", { name: "Audit log" })).toBeVisible();
+    await adminPage.getByRole("button", { name: /Workspace menu/ }).click();
+    await expect(adminPage.getByRole("menuitem", { name: "Audit log" })).toBeVisible();
+    await expect(adminPage.getByRole("menuitem", { name: "Workspace settings" })).toHaveCount(0);
+    await adminPage.keyboard.press("Escape");
     const refused = await adminContext.request.patch(
       `/api/v1/workspaces/${workspaceId}/members/${ownerId}`,
       { ...ORIGIN, data: { role: "member" } },
@@ -249,7 +255,7 @@ test.describe("settings and claim", () => {
     await page.getByLabel("Workspace name").fill("New Name");
     await page.getByRole("button", { name: "Save changes" }).click();
     await expect(page.getByText("Settings saved", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: /Switch workspace/ })).toContainText("New Name");
+    await expect(page.getByRole("button", { name: /Workspace menu/ })).toContainText("New Name");
 
     await page.getByRole("button", { name: "Delete workspace…" }).click();
     const dialog = page.getByRole("dialog", { name: "Delete New Name?" });
@@ -295,7 +301,8 @@ test.describe("settings and claim", () => {
     await page.getByRole("dialog").getByRole("button", { name: "Claim ownership" }).click();
     await expect(row).toContainText("Owner");
     await row.getByRole("link", { name: "Open" }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "Hidden" })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/w/${hiddenId}`));
+    await expect(page.getByRole("button", { name: /Workspace menu/ })).toContainText("Hidden");
     await page.goto(`/w/${hiddenId}/audit`);
     await expect(page.getByRole("list", { name: "Audit entries" })).toContainText(
       "You claimed ownership of the workspace",
@@ -370,7 +377,7 @@ test.describe("accessibility of the tenancy screens", () => {
 
       test("workspace switcher open: no serious violations", async ({ browser }) => {
         const { context, page } = await open(browser, () => `/w/${workspaceId}`);
-        await page.getByRole("button", { name: /Switch workspace/ }).click();
+        await page.getByRole("button", { name: /Workspace menu/ }).click();
         await expect(page.getByRole("menu")).toBeVisible();
         expect(await seriousViolations(page)).toEqual([]);
         await context.close();

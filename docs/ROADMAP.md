@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Planned; Phase 0, M1 and M2 complete; M3 next |
+| Status | Planned; Phase 0, M1, M2 and M3 complete; M4 next |
 | Version | 1.1 (2026-12-07) — M5 split into M5 and MR; M1 extended |
 | Related | [PRD](product/PRD.md) · [Architecture](architecture/ARCHITECTURE.md) · [Project status](PROJECT_STATUS.md) |
 
@@ -28,9 +28,9 @@ flowchart LR
 |---|---|---|
 | M1 | Foundation and identity | FR-001 – FR-005 |
 | M2 | Tenancy and authorization | FR-010 – FR-021 |
-| M3 | Messaging and realtime delivery | FR-030 – FR-043 (plus the socket half of FR-003 and the channel half of FR-012) |
+| M3 | Messaging and realtime delivery | FR-030 – FR-043 and FR-062 (plus the socket half of FR-003 and the channel half of FR-012) |
 | M4 | Collaborative documents | FR-050 – FR-057 |
-| M5 | Presence, typing and notifications | FR-060 – FR-064 |
+| M5 | Presence, typing and notifications | FR-060, FR-061, FR-063, FR-064 |
 | MR | MVP hardening and release | All NFRs (final verification); no new FRs |
 | **— MVP cut —** | | |
 | M6 | Threads and reactions | FR-100, FR-101 |
@@ -183,7 +183,10 @@ events for membership changes (M3); document transfer on removal (M4).
 - Client: realtime connection manager (ticket, reconnect with backoff, gap
   detection, resync), optimistic send with idempotent retry, message list
   with history pagination, Markdown-subset renderer, edit and delete, unread
-  badges and read tracking, channel browser, DM creation.
+  badges and read tracking, channel browser, channel creation and settings,
+  DM creation, and mention autocomplete in the composer (FR-062, moved here
+  from M5: M3 already parses and stores mentions, and without the
+  autocomplete nobody could write one).
 
 **Exclusions**: presence, typing, notifications UI (M5); threads, reactions,
 attachments, search; the `/collab` endpoint (M4).
@@ -281,8 +284,8 @@ channel, realtime process).
 - Presence (Redis model, `presence.set`, `presence.snapshot`,
   `presence.changed`, sweeper) and typing indicators.
 - Table `notifications`; `mentions.fanout` job; endpoints of API §4.8;
-  `notification.*` and `read.updated` interplay; mention autocomplete,
-  notification list and badge.
+  `notification.*` and `read.updated` interplay; notification list and
+  badge. (Mention autocomplete, FR-062, was delivered with the M3 composer.)
 - Multi-tab consistency pass (FR-064).
 
 **Exclusions**: notification preferences, email or push notifications,

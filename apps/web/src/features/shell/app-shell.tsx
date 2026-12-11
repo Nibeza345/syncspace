@@ -18,6 +18,7 @@ import { useToast } from "@/components/ui/toast";
 import { callApi, describeError } from "../api-client";
 import { clearStoredInvitation } from "../invitations/storage";
 import { Brand } from "./brand";
+import { runSignOutHooks } from "./sign-out";
 
 export interface ShellUser {
   name: string;
@@ -41,6 +42,8 @@ export function AccountMenu({ user }: { user: ShellUser }) {
     }
     // A pending invitation belongs to the person who opened it.
     clearStoredInvitation();
+    // The realtime socket closes and every message held in this tab is dropped.
+    runSignOutHooks();
     router.replace("/sign-in");
     router.refresh();
   }
@@ -48,10 +51,10 @@ export function AccountMenu({ user }: { user: ShellUser }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="md" className="gap-2 px-1.5">
+        <Button variant="ghost" size="md" className="max-w-full min-w-0 gap-2 px-1.5">
           <Avatar name={user.name} src={user.image} size="sm" decorative />
           {/* The name is the button's accessible name; visible from the sm breakpoint. */}
-          <span className="sr-only max-w-40 truncate sm:not-sr-only sm:whitespace-nowrap">
+          <span className="sr-only max-w-40 min-w-0 truncate sm:not-sr-only sm:whitespace-nowrap">
             {user.name}
           </span>
         </Button>

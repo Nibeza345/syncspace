@@ -366,6 +366,27 @@ no `unsafe-inline` or `unsafe-eval` for scripts limits the impact of any miss
 (M-24). A corpus of XSS payloads runs against the message renderer and the
 editor in CI (M-37).
 
+*As built (M3c)*: the parser is `apps/web/src/features/messaging/markdown.ts`
+(text to a tree, linear time, nesting capped) and `markdown-view.ts` (tree
+to React elements from a fixed list of fourteen element types). The lint
+rule `syncspace/no-inner-html` fails the build on `dangerouslySetInnerHTML`,
+`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write` and the
+other HTML-parsing entry points anywhere in `apps/web/src`, with two listed
+exceptions (the nonce-carrying theme and invitation scripts, whose content
+is constant). A URL becomes a link only if it parses as `http`, `https` or
+`mailto`, has a host, carries no credentials, control, zero-width or
+direction-override characters and is at most 2,048 characters. The corpus
+(`apps/web/test/fixtures/xss-corpus.ts`, 140 hostile bodies) runs twice:
+as a unit test on the rendered markup, and in a real browser
+(`messaging-xss.spec.ts`), where each body is sent through the API,
+delivered live and read again from history, and the test asserts that no
+script ran, no element outside the list exists, the Content-Security-Policy
+reported no violation and no request left for another origin. The same
+test gives a user a display name and a channel a topic made of markup. It
+found one defect, fixed with it: a NUL character in a request body reached
+PostgreSQL and came back as a 500; request bodies and query strings
+containing U+0000 are now refused with `400` before any query.
+
 ### 5.9 Rate limiting
 
 *Scenarios*: password guessing; sign-up spam; invitation probing; message

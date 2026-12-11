@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Approved design for MVP (M1–M5, MR) |
-| Version | 1.6 (2026-12-11) — M3a: lock order (§8.1), messaging back end, events after commit, `realtime.republish` |
+| Version | 1.7 (2026-12-11) — M3c: the messaging client (§7.5), database admission in `web` (§9.1). 1.6 — M3a: lock order (§8.1), messaging back end, events after commit, `realtime.republish` |
 | Related | [PRD](../product/PRD.md) · [ADR index](../adr/README.md) · [Schema](../database/SCHEMA.md) · [API](../api/API.md) · [Realtime protocol](../api/REALTIME_PROTOCOL.md) · [Threat model](../security/THREAT_MODEL.md) |
 
 ## 1. Summary
@@ -255,10 +255,10 @@ syncspace/
 ├── apps/
 │   ├── web/                  Next.js 16 app
 │   │   ├── src/app/          routes: (auth), (app)/(account)/{home,onboarding,settings,o/[organizationId]}, (app)/w/[workspaceId]/..., (dev)/showcase, api/v1/..., api/auth/[...all]
-│   │   │                     URLs: /w/{workspaceId}/… (…/members, …/invitations), /o/{organizationId}/settings (organization owners), /invite, /onboarding, /home, /settings/account
+│   │   │                     URLs: /w/{workspaceId}/… (…/c/{conversationId}, …/channels, …/members, …/invitations), /o/{organizationId}/settings (organization owners), /invite, /onboarding, /home, /settings/account
 │   │   ├── src/components/   design system components (ui/), client providers
 │   │   ├── src/styles/       design tokens (tokens.css; the only file with colour values)
-│   │   ├── src/features/     UI by feature: auth, account, shell, tenancy (onboarding, workspace shell, members, settings, audit), showcase; later messaging, documents, notifications
+│   │   ├── src/features/     UI by feature: auth, account, shell, tenancy (onboarding, workspace shell, members, settings, audit), invitations, realtime (connection manager), messaging (§7.5), showcase; later documents, notifications
 │   │   ├── src/lib/          session helper, API client, realtime client, stores
 │   │   ├── server/           custom HTTP server: client IP, request ID, CSP nonce, headers
 │   │   └── e2e/              Playwright tests (support/: test database and server harness)
@@ -432,6 +432,24 @@ The same mechanism handles conversation removal, document permission changes,
 role changes and session revocation; the full table is in
 [REALTIME_PROTOCOL.md](../api/REALTIME_PROTOCOL.md) §9.
 
+### 7.5 The messaging client
+
+The browser side of §7.1 and §7.2 is four layers, each testable without the
+one above it:
+
+| Layer | File (`apps/web/src/features/`) | Does | Does not |
+|---|---|---|---|
+| Connection manager | `realtime/connection.ts` (+ `browser.ts`, which supplies `fetch`, `WebSocket`, timers and the window's online, offline and focus events) | One socket per tab: ticket, `hello`, heartbeat, reconnect with full-jitter backoff and a fresh ticket per attempt, drain, close codes, resubscribing every wanted topic. Parses frames with the contracts package | Know what a message is. The application declares the set of topics it wants and receives typed events; it never sends a frame |
+| Message reducer | `messaging/reducer.ts` | The state of one conversation as a pure function of its inputs: history pages, sync results, events, head hints, optimistic sends and their outcomes. Applies an event only when its `seq` is the next one, buffers what is ahead, ignores what is behind, and says when a sync or a reload is wanted | Any I/O, timers or randomness. Covered by a property test against a model of the server |
+| Store | `messaging/store.ts` (+ `transport.ts`) | The I/O the reducer asks for: HTTP reads and writes validated with the contracts schemas, the conversation list and its unread counts, read marking, drafts, one send at a time per conversation in the order written (retries keep the `clientMessageId`), dropping data when access is lost | Render anything. One store per workspace shell, created after mount and disposed on sign-out |
+| Views | `messaging/*.tsx`, `markdown.ts`, `markdown-view.ts` | React components over `useSyncExternalStore`; the Markdown-subset parser that turns message text into React elements | Decide permissions (controls follow the `permissions` the API returned) or build HTML strings (lint rule `syncspace/no-inner-html`) |
+
+Only the open conversation holds messages; the others are summaries, kept
+current by their conversation topics (the tab subscribes to every
+conversation in the list, up to the protocol's limit of 500 topics) and by
+`read.updated` on the user topic. Each tab has its own socket and store
+(REALTIME_PROTOCOL §13); tabs agree because each applies the same events.
+
 ## 8. Data ownership and consistency
 
 - **PostgreSQL is the system of record.** A user-visible change is committed
@@ -550,7 +568,7 @@ The rule is simple: **tenant data is never cached in a shared cache.**
 | Static assets (`/_next/static`) | `public, max-age=31536000, immutable` (content-hashed). |
 | Server memory | No cross-request cache of users, roles, memberships or permissions. Authorization facts are read from PostgreSQL on every decision (primary-key lookups). Per-request memoization within one request is allowed. |
 | Redis | Not used as a data cache. |
-| Browser | An in-memory client store of conversations, messages and documents, keyed by workspace. It is cleared on sign-out, on `workspace.access_revoked` and on `subscription.revoked`. Nothing tenant-owned is written to `localStorage`, `sessionStorage`, IndexedDB or the Cache API in the MVP (the only stored items are a pending invitation credential in `sessionStorage` and UI preferences). No service worker. |
+| Browser | An in-memory client store per workspace tab (§7.5): the conversation list with its counts, the messages of the one conversation that is open, and unsent drafts. It is dropped on sign-out and on `workspace.access_revoked`; a conversation's part is dropped on `subscription.revoked`, `conversation.left` and any `404` for it. Nothing tenant-owned is written to `localStorage`, `sessionStorage`, IndexedDB or the Cache API in the MVP (the only stored items are a pending invitation credential in `sessionStorage`, UI preferences, and two cookies holding IDs only: the last workspace and the last conversation opened in each workspace). Message bodies, drafts and tickets are never written to storage, the URL or the console. No service worker. |
 | Router | Next.js client router cache is not relied on for tenant data: data is fetched through the REST client, not through cached server component payloads. |
 
 Reasoning: correctness of revocation and tenant isolation outweighs the

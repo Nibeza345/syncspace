@@ -185,23 +185,29 @@ they import only React, Radix UI, Next.js and `@syncspace/contracts`
   settings) the shell is a 48 px top bar (wordmark, theme toggle, account
   menu) over the page. On narrow screens the account button shows the avatar
   only; the name remains its accessible name.
-- Inside a workspace (`/w/{workspaceId}/…`) a 256 px sidebar holds the
-  workspace switcher (organization and workspace names; a menu of every
-  workspace the user belongs to, grouped by organization), the page links,
-  placeholders for channels and documents, the account menu and the theme
-  toggle. Below the `md` breakpoint (768 px) the sidebar becomes a drawer
-  (Radix Dialog) opened from a top bar; it closes on navigation. Asserted at
-  360 px for the overview, members and settings pages.
+- Inside a workspace (`/w/{workspaceId}/…`) a 256 px sidebar holds, from the
+  top: the workspace switcher (organization and workspace names; its menu
+  lists Members, Invitations, Audit log, Workspace settings and Organization
+  settings, each only when the policy allows it, then every workspace the
+  user belongs to, grouped by organization); **Channels** with the browse
+  and create actions; **Direct messages** with the new-message action; and,
+  at the bottom, the account menu and the theme toggle. Below the `md`
+  breakpoint (768 px) the sidebar becomes a drawer (Radix Dialog) opened
+  from a top bar; it closes on navigation. Asserted at 360 px for the
+  conversation view, the channel browser, members and settings.
+- A conversation fills the viewport (`100dvh`): the header and the composer
+  stay in place and only the message list scrolls, so the page itself never
+  scrolls and the composer is always reachable.
 - Controls appear only where the policy allows them: the API returns
   `permissions` and per-member `actions` (API.md §2), and the interface
   never compares roles (lint rule `syncspace/no-role-comparison`).
 - Sidebar links do not prefetch (`prefetch={false}`): every page is rendered
   per request and never cached, so a prefetch is a full server render the
   user may never open.
-- Role badges are neutral: the signal colour is for live state only, and
-  nothing in M2a is live.
+- Role badges are neutral: the signal colour is for live state only (§7.1
+  lists every use).
 
-## 7. Screens (M1b, M2a)
+## 7. Screens (M1b, M2, M3c)
 
 | Route | Content | States |
 |---|---|---|
@@ -209,7 +215,12 @@ they import only React, Radix UI, Next.js and `@syncspace/contracts`
 | `/sign-up`, `/sign-in` | One form each | Submitting (button spinner), field errors next to fields, a form error summary (wrong credentials, rate limited, network), redirect to `/home` on success |
 | `/home` | Redirects to the last workspace used (cookie `syncspace-last-workspace`, re-checked against the memberships), else the first; with none, the empty state "You are not in a workspace yet" with "Create an organization" | — |
 | `/onboarding` | Organization name, address (slug) with live availability feedback (debounced, announced in a polite live region), first workspace name; lands in the new workspace | Checking, available, taken or reserved; field errors |
-| `/w/{id}` | Workspace overview: empty states for channels and documents, link to members | — |
+| `/w/{id}` | Redirects to the conversation last opened in this workspace (cookie `syncspace-last-conversations`: IDs only, re-checked against the memberships), else the default channel, else the first conversation | With no conversation at all: the empty state "You are not in any conversation yet" with a link to the channel browser |
+| `/w/{id}/c/{conversationId}` | The conversation: header (name, topic, member count, which opens the channel settings), message list, composer. See §7.1 | Loading, "No messages yet", error with "Try again", the neutral "This conversation is no longer available" when access is lost or it never existed; a public channel the reader has not joined shows its history with "Join channel" in place of the composer |
+| `/w/{id}/channels` | Channel browser: the workspace's public channels with topic, member count and "Joined" or "Archived"; name-prefix search; "Join" or "Open"; "Create channel". Not found for roles without `channel.browse` (guests) | Loading, empty ("No public channels yet", "No channel matches"), error with retry, "Load more" |
+| Create channel (dialog) | Name (lowercase letters, digits, hyphens), optional topic, public or private | Field errors; `NAME_TAKEN` explained next to the form |
+| Channel settings (dialog) | About (rename, topic, make private), members (add through the people picker, remove with confirmation), leave, archive or unarchive, delete with confirmation; each section only when the policy allows it | Refusals in plain words: `LAST_MEMBER` ("A private channel must keep at least one member…"), `DEFAULT_CHANNEL` ("This is the workspace's default channel…"); toasts on success |
+| New message (dialog) | People picker for one to eight people: one opens the direct message (the existing one if there is one), more a group | "Choose at least one person."; the ninth checkbox is disabled |
 | `/w/{id}/members` | Members with role badges; "Change role…" (dialog listing the roles the policy offers) and "Remove…" (confirmation) per member where allowed; "Leave workspace" | Loading skeletons, error with retry, toasts, "Load more" |
 | `/w/{id}/members` → Invite people | Dialog: expiry (1, 7 or 30 days) and maximum uses; on success the link, shown once, with "Copy link" and a note that it will not be shown again | Field errors, toast on copy; focus returns to the button |
 | `/w/{id}/invitations` | Tabs "Members" and "Invitations" (owners and admins); invitations with status (Active, Expired, Revoked, Used up), uses, expiry and creator; revoke after confirmation | Loading, empty, error with retry, "Load more" |
@@ -219,6 +230,91 @@ they import only React, Radix UI, Next.js and `@syncspace/contracts`
 | `/o/{id}/settings` | Organization owners: rename and delete, members (role and removal), workspaces (open, claim ownership of one not joined, create), organization audit log. Members see the workspaces they belong to | Loading, toasts, confirmations |
 | `/settings/account` | Profile (name; email read-only), change password, sessions with sign-out per session and "Sign out all other sessions" | Loading skeletons, error with retry, success toasts, a confirmation dialog before signing a session out |
 
+### 7.1 Messaging
+
+Files in `apps/web/src/features/messaging/`. Everything is built from the
+tokens and components above; nothing here adds a colour.
+
+**The signal colour.** Messaging is the first place the interface is live,
+so it is the first use of `live`. It marks exactly these things, each of
+which says "something happened here that you have not seen", and nothing
+else in the product may use it:
+
+| Use | Appearance | Not colour alone |
+|---|---|---|
+| Unread count in the sidebar | `text-live` on `bg-live-soft`, squared corners, the exact count up to 99, then "99+" | The conversation's name is also set in semibold `ink`, and the link's accessible name ends with "3 unread messages" |
+| Mention count in the sidebar | `text-live` with a `border-live` outline, fully rounded, "@" before the count | Different shape and the "@"; the accessible name adds "1 mention" |
+| "New messages" divider in the list | `text-live` label between two `bg-live` rules | The words "New messages" |
+
+A mention of the reader inside a message is not live state and stays
+neutral (`bg-hover`, semibold). The connection status line is a warning,
+not live state: `text-warning` on `bg-warning-soft`.
+
+**Sidebar entries.** 32 px rows: `#` (or the initial for a direct message),
+the name truncated with an ellipsis, then the badges. Read: `ink-muted`,
+regular. Unread: `ink`, semibold, badges. Current: `bg-hover` and
+`aria-current="page"`. The badges are `aria-hidden`; the counts are in the
+link's name.
+
+**Message list** (`message-list.tsx`). A `role="log"` region named
+"Messages" with `aria-live="polite"`: new messages are announced when the
+screen reader is idle and focus never moves. It is one Tab stop and scrolls
+with the arrow keys.
+
+- Messages by one author within five minutes form a group: avatar (32 px),
+  name and time once, then the bodies. A new day starts with a centred day
+  label ("Today", "Yesterday", or the date) between two rules. Times are in
+  the reader's time zone, with the full date and time as the title.
+- An edited message ends with "(edited)" in `ink-subtle`. A deleted one is
+  a tombstone in the same place: "This message was deleted." in italic
+  `ink-subtle`, with no actions.
+- A message being sent is in `ink-muted` with "Sending…"; a failed one is in
+  `ink` with "Not sent." and the reason in `danger`, and the buttons Retry
+  and Discard.
+- Actions (Edit message, Delete message…) are a menu behind a 28 px
+  "more" button at the right of the row: always in the tab order, visible
+  on hover, on focus and while its menu is open, and at 60 % opacity on
+  touch screens. Which entries exist comes from the `permissions` the API
+  returned for the conversation. Editing happens in place: Enter saves,
+  Shift+Enter adds a line, Escape cancels, and focus returns to the
+  composer. Deleting asks first.
+- On opening, the list is at the "New messages" divider when there is
+  unread history, else at the end. It follows new messages only while the
+  reader is at the end; otherwise a "Jump to latest" button appears above
+  the composer ("New messages · Jump to latest" when something arrived
+  since). Scrolling to
+  the top loads the previous page and keeps the row being read exactly
+  where it was. At most 500 messages are in the DOM: the window moves with
+  the reader.
+- Message text is rendered by our own parser into React elements (bold,
+  italic, strikethrough, inline code, code blocks, links, quotes, lists,
+  mentions, line breaks); no HTML is ever parsed or injected. Links are
+  underlined, open in a new tab and carry
+  `rel="noopener noreferrer nofollow"`. Long words wrap; code blocks scroll
+  sideways inside themselves.
+
+**Composer** (`composer.tsx`). A text area that grows with its content up
+to 200 px and then scrolls, a primary "Send" button, and the hint "Enter to
+send, Shift+Enter for a new line, @ to mention someone." It has focus when a
+conversation opens (not on touch screens, where that would raise the
+keyboard) and gets it back after an edit. Enter sends unless an input
+method is composing. From 3,800 characters a counter appears ("3,990 /
+4,000"); past 4,000 it turns `danger`, the button is disabled and Enter
+explains instead of sending. Typing `@` at the start of a word opens a
+list of the conversation's members above the box (`role="listbox"`, the
+active option tracked with `aria-activedescendant`): Up and Down move,
+Enter or Tab choose, Escape closes it and keeps the text. Up in an empty
+box edits the reader's last message. Where the reader cannot post
+(archived channel, not a member) a sentence replaces the box.
+
+**Connection status line** (`connection-status.tsx`). Nothing is shown
+while the connection is fine. Otherwise one line above the page content, in
+a `role="status"` region: "Reconnecting… New messages will appear when the
+connection is back.", "You are offline. SyncSpace will reconnect when the
+network is back.", or the reason with a button when the tab must act
+("Reconnect this tab", "Reload"). A first connection that takes under
+1.5 s shows nothing.
+
 Signed-out visitors are redirected from app routes to `/sign-in`. A
 workspace or organization the caller cannot see renders the 404 page, the
 same as an unknown ID.
@@ -226,7 +322,7 @@ same as an unknown ID.
 ## 8. Screenshots
 
 Refreshed with `pnpm --filter @syncspace/web screenshots` (needs a build and
-the Compose services), which writes fourteen images (the link in the dialog image belongs to a
+the Compose services), which writes eighteen images (the link in the dialog image belongs to a
 throwaway test database that is dropped after the run):
 
 | Screen | Light | Dark |
@@ -234,7 +330,9 @@ throwaway test database that is dropped after the run):
 | Showcase | [showcase-light.png](screenshots/showcase-light.png) | [showcase-dark.png](screenshots/showcase-dark.png) |
 | Sign in | [sign-in-light.png](screenshots/sign-in-light.png) | [sign-in-dark.png](screenshots/sign-in-dark.png) |
 | Account settings | [account-light.png](screenshots/account-light.png) | [account-dark.png](screenshots/account-dark.png) |
-| Workspace shell | [workspace-shell-light.png](screenshots/workspace-shell-light.png) | [workspace-shell-dark.png](screenshots/workspace-shell-dark.png) |
+| Workspace shell (a new workspace, in its empty default channel) | [workspace-shell-light.png](screenshots/workspace-shell-light.png) | [workspace-shell-dark.png](screenshots/workspace-shell-dark.png) |
+| Conversation, with unread and mention badges in the sidebar | [conversation-light.png](screenshots/conversation-light.png) | [conversation-dark.png](screenshots/conversation-dark.png) |
+| Channel browser | [channel-browser-light.png](screenshots/channel-browser-light.png) | [channel-browser-dark.png](screenshots/channel-browser-dark.png) |
 | Members | [members-light.png](screenshots/members-light.png) | [members-dark.png](screenshots/members-dark.png) |
 | Invite dialog with a link | [invite-dialog-light.png](screenshots/invite-dialog-light.png) | [invite-dialog-dark.png](screenshots/invite-dialog-dark.png) |
 | Invitation preview | [invite-preview-light.png](screenshots/invite-preview-light.png) | [invite-preview-dark.png](screenshots/invite-preview-dark.png) |
@@ -251,3 +349,8 @@ throwaway test database that is dropped after the run):
 | Invitation screens (M2b): axe in both themes, keyboard, 360 px | `invitations-ui.spec.ts` › "invite page signed out, preview, dialog with a link and the tab (light)" and "(dark)", "the invite dialog works from the keyboard", "works from 360 px" |
 | Tenancy screens: axe in both themes, keyboard-only onboarding and switching, 360 px drawer (M2a) | `tenancy-ui.spec.ts` › "onboarding, shell, members, settings, audit and organization settings: no serious violations (light)" and "(dark)" (with the role dialog and the switcher open), "sign up, create an organization, land in the shell and switch workspaces, keyboard only", "works from 360 px: the sidebar becomes a drawer" |
 | 360 px | `ui.spec.ts` › "works from 360 px wide without horizontal scrolling" |
+| Messaging screens (M3c): axe in both themes with every overlay and state open | `messaging-screens.spec.ts` › "conversation, dialogs, mention list and channel browser have no serious axe violations (light)" and "(dark)": the conversation with a mention, an edit, a tombstone, lists, quotes and code; pending and failed sends; the mention list; inline edit; the message menu and delete confirmation; channel settings, create channel, new message, the workspace menu; the offline status line; the channel browser; the "no longer available" state |
+| Messaging: keyboard only, polite log, focus | `messaging-ui.spec.ts` › "J1: sign up, name the organization, land in #general, send a first message and find it after a reload, keyboard only", "edit own message inline (Up arrow, Escape cancels), delete with confirmation; both show in the other browser", "mention autocomplete by keyboard: …"; `messaging-screens.spec.ts` › "the message list is a polite log; a new message never takes focus from the composer", "create a channel from the sidebar by keyboard; …", "a new message to one person opens a DM, to two a group; …" |
+| Messaging at 360 px | `messaging-screens.spec.ts` › "works at 360 px: no sideways scrolling, the composer stays on screen, and the drawer holds the conversations" |
+| Unread and mention badges, "99+" | `messaging-state.spec.ts` › "criterion 8: badges are exact for 0, 1 and 150 unread ("99+"), and reading in one tab clears the badge in a second tab within 1 s"; `messaging-ui.spec.ts` › "mention autocomplete by keyboard: …" (the "@1" badge) |
+| Signal colour contrast on every background it is used on | `design-tokens.unit.test.ts` (the `live` pairs, including `live` on `live-soft`) |

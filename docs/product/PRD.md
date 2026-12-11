@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Approved for MVP planning |
-| Version | 1.0 (2026-12-07) |
+| Version | 1.1 (2026-12-11) — FR-062 (mention autocomplete) moves from M5 to M3; J1 step 4 describes the connection status line as built. 1.0 (2026-12-07) |
 | Owner | Product owner / sole developer (GitHub: Nibeza345) |
 | Related | [Architecture](../architecture/ARCHITECTURE.md) · [Roadmap](../ROADMAP.md) · [Permissions](../security/PERMISSIONS.md) |
 
@@ -99,8 +99,8 @@ Other MVP assumptions resolved in this document:
 2. She is signed in immediately and asked to name her organization (FR-010).
 3. SyncSpace creates the organization, a first workspace and a `#general`
    channel, and makes her owner of both (FR-010, FR-012).
-4. She lands in `#general`. The connection indicator shows "connected"
-   (FR-042).
+4. She lands in `#general`, connected: the connection status line stays
+   hidden, as it appears only when the connection is not healthy (FR-042).
 5. She types a message and presses Enter. It appears instantly in a pending
    state and is confirmed with its server order (FR-034, FR-037).
 6. She reloads the page. The message is still there (FR-035).
@@ -224,7 +224,7 @@ Each requirement maps to the milestone that delivers it. "M" columns refer to
 |---|---|---|
 | FR-060 | Each workspace member is shown as online, away or offline to the other members. A user goes offline at most 60 seconds after their last tab disconnects. | M5 |
 | FR-061 | A conversation shows who is currently typing; the indicator clears within 6 seconds after typing stops. | M5 |
-| FR-062 | A message can mention workspace members with `@name` autocomplete. Only people who can read the conversation can be mentioned. | M5 |
+| FR-062 | A message can mention workspace members with `@name` autocomplete. Only people who can read the conversation can be mentioned. | M3 |
 | FR-063 | A mentioned user receives an in-app notification in real time, sees an unread badge, can open a notification list, jump to the message and mark notifications read. | M5 |
 | FR-064 | State is consistent across a user's tabs: read positions, notifications and sent messages appear in every tab; presence reflects the union of all tabs. | M5 |
 

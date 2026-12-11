@@ -28,6 +28,7 @@ export default async function WorkspaceLayout({
   return (
     <WorkspaceShell
       user={{ name: current.user.name, email: current.user.email, image: current.user.image }}
+      selfId={current.user.id}
       workspace={{
         id: workspace.id,
         name: workspace.name,
