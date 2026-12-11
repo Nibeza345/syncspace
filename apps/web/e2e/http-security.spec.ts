@@ -101,6 +101,22 @@ test.describe("security headers and caching (M1 criterion 8)", () => {
     expect(await first.text()).toContain(`nonce="${a}"`);
   });
 
+  test("connect-src names self and exactly the configured gateway origin, on pages and API responses", async ({
+    request,
+  }) => {
+    const gateway = new URL(process.env.E2E_REALTIME_URL ?? "");
+    const expected = `connect-src 'self' ${gateway.protocol}//${gateway.host}`;
+    for (const path of ["/", "/sign-in", "/api/health/live"]) {
+      const csp = (await request.get(path)).headers()["content-security-policy"] ?? "";
+      const connect = csp
+        .split(";")
+        .map((directive) => directive.trim())
+        .find((directive) => directive.startsWith("connect-src"));
+      expect(connect, path).toBe(expected);
+      expect(connect).not.toContain("*");
+    }
+  });
+
   test("a client-supplied request ID is replaced unless it comes from the trusted proxy", async () => {
     // The main E2E server trusts the proxy, so a well-formed ID is kept there;
     // edge.unit.test.ts covers the untrusted case.

@@ -8,6 +8,7 @@ import {
   logPath,
   NONCE_HEADER,
   prepareRequest,
+  realtimeOriginOf,
   resolveClientIp,
   securityHeaders,
 } from "../server/edge.ts";
@@ -80,6 +81,33 @@ describe("security headers", () => {
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).toContain("object-src 'none'");
     expect(csp).not.toContain("upgrade-insecure-requests");
+  });
+
+  it("connect-src is self plus exactly the gateway origin: no wildcard, no scheme-only source", () => {
+    const connectOf = (settings: EdgeSettings) =>
+      contentSecurityPolicy("abc", settings)
+        .split("; ")
+        .find((directive) => directive.startsWith("connect-src"));
+    expect(connectOf(off)).toBe("connect-src 'self'");
+    expect(
+      connectOf({ ...off, realtimeOrigin: realtimeOriginOf("wss://rt.example.test/ws") }),
+    ).toBe("connect-src 'self' wss://rt.example.test");
+    expect(
+      connectOf({ ...off, realtimeOrigin: realtimeOriginOf("ws://127.0.0.1:4000/ws?x=1#y") }),
+    ).toBe("connect-src 'self' ws://127.0.0.1:4000");
+    for (const settings of [off, { ...off, realtimeOrigin: "wss://rt.example.test" }]) {
+      const connect = connectOf(settings) ?? "";
+      expect(connect).not.toContain("*");
+      expect(connect.split(" ")).not.toContain("ws:");
+      expect(connect.split(" ")).not.toContain("wss:");
+      expect(connect.split(" ")).not.toContain("https:");
+    }
+  });
+
+  it("refuses a gateway URL that is not ws: or wss:", () => {
+    expect(() => realtimeOriginOf("https://rt.example.test/ws")).toThrow();
+    expect(() => realtimeOriginOf("javascript:alert(1)")).toThrow();
+    expect(() => realtimeOriginOf("not a url")).toThrow();
   });
 
   it("sends HSTS only in production", () => {

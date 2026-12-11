@@ -641,7 +641,8 @@ Full analysis: [THREAT_MODEL.md](../security/THREAT_MODEL.md).
   (`apps/web/server/edge.ts`): strict Content-Security-Policy with
   per-request nonces (`script-src 'self' 'nonce-…' 'strict-dynamic'`, no
   `unsafe-inline` or `unsafe-eval` for scripts outside `next dev`,
-  `connect-src` limited to self and, from M3, the realtime origin,
+  `connect-src` limited to self and exactly the realtime gateway's origin
+  (scheme, host and port of `REALTIME_URL`; no wildcard, since M3c),
   `frame-ancestors 'none'`, `object-src 'none'`, `base-uri 'none'`),
   `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: strict-origin-when-cross-origin`, a `Permissions-Policy`

@@ -25,6 +25,23 @@ export interface EdgeSettings {
   production: boolean;
   /** `next dev`: allow what React's development build and HMR need. */
   dev: boolean;
+  /**
+   * The realtime gateway's origin (`ws://host:port` or `wss://host`), from
+   * `REALTIME_URL`. The only cross-origin target the browser may connect to.
+   */
+  realtimeOrigin?: string;
+}
+
+/**
+ * The origin of the gateway URL for `connect-src`: scheme, host and port,
+ * never a path and never a wildcard. Throws on anything but `ws:` or `wss:`.
+ */
+export function realtimeOriginOf(realtimeUrl: string): string {
+  const url = new URL(realtimeUrl);
+  if (url.protocol !== "ws:" && url.protocol !== "wss:") {
+    throw new Error("REALTIME_URL must be a ws: or wss: URL");
+  }
+  return `${url.protocol}//${url.host}`;
 }
 
 /** Headers only the trusted proxy may set. Removed when TRUST_PROXY is off. */
@@ -98,7 +115,13 @@ export function contentSecurityPolicy(nonce: string, settings: EdgeSettings): st
   const script = [`'self'`, `'nonce-${nonce}'`, `'strict-dynamic'`];
   // React's development build evaluates code for stack traces; dev only.
   if (settings.dev) script.push(`'unsafe-eval'`);
-  const connect = settings.dev ? `'self' ws: wss:` : `'self'`;
+  // Production: same-origin requests and exactly one WebSocket origin, the
+  // gateway's. Development also needs the hot-reload socket.
+  const connect = settings.dev
+    ? `'self' ws: wss:`
+    : [`'self'`, ...(settings.realtimeOrigin === undefined ? [] : [settings.realtimeOrigin])].join(
+        " ",
+      );
   const directives = [
     `default-src 'self'`,
     `script-src ${script.join(" ")}`,

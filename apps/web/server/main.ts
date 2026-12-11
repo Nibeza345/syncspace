@@ -22,6 +22,7 @@ import {
   installConsoleGuard,
   logPath,
   prepareRequest,
+  realtimeOriginOf,
   securityHeaders,
   type EdgeSettings,
 } from "./edge.ts";
@@ -40,6 +41,7 @@ const settings: EdgeSettings = {
   trustProxy: env.TRUST_PROXY,
   production: env.APP_ENV === "production",
   dev,
+  realtimeOrigin: realtimeOriginOf(env.REALTIME_URL),
 };
 
 logger.info({ appEnv: env.APP_ENV, port: env.PORT, trustProxy: env.TRUST_PROXY, dev }, "starting");
