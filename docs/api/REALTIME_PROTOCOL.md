@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M3–M5) |
-| Version | Protocol version 1 · document 1.2 (2026-12-11) — M3b: the gateway of §1–§11 and §13–§15 is implemented; adds `conversation.head` (§6.2, §9), `reason` on `session.revoked` (§9) and the clarifications listed in §17 |
+| Version | Protocol version 1 · document 1.3 (2026-12-11) — M3c: the browser client of §10 is implemented; §10.1 now specifies full jitter. M3b: the gateway of §1–§11 and §13–§15 is implemented; adds `conversation.head` (§6.2, §9), `reason` on `session.revoked` (§9) and the clarifications listed in §17 |
 | Related | [ADR 0007](../adr/0007-ws-gateway-and-event-envelope.md) · [ADR 0008](../adr/0008-realtime-connection-tickets.md) · [ADR 0009](../adr/0009-message-ordering.md) · [ADR 0010](../adr/0010-collaborative-documents.md) · [API](API.md) |
 
 ## 1. Overview
@@ -446,13 +446,28 @@ Target: p95 ≤ 2 s from commit to the last event delivered to the revoked user.
 
 ### 10.1 Reconnect
 
-1. On any close code that allows it, the client waits
-   `min(30 s, 0.5 s × 2^attempt)` with ±50 % jitter (attempt resets after 60 s
-   of stable connection), or `reconnectAfterMs` after a drain.
+1. On any close code that allows it, the client waits a time drawn uniformly
+   from `[0, min(30 s, 0.5 s × 2^attempt))` (full jitter; attempt resets after
+   60 s of stable connection), or `reconnectAfterMs` plus up to 1 s of jitter
+   after a drain. A `Retry-After` from the ticket endpoint is honoured when it
+   is longer.
 2. It requests a **new ticket** over HTTP. A `401` means the session is gone:
    stop and go to sign-in.
 3. It connects, sends `hello` with the same `clientId`, and resubscribes.
 4. It runs resync.
+
+While the browser reports that it is offline the client makes no attempts; it
+tries again at once on the `online` event and when the tab gains focus. Focus
+also cuts a backoff wait short. The "reconnect immediately" and "reconnect
+once" actions of §7 (`4001`, `4003`, `4004`) skip the wait once per stable
+connection; a second such close in a row waits for the backoff, so a gateway
+that keeps refusing cannot be hammered.
+
+The browser client is `apps/web/src/features/realtime/connection.ts`. It reads
+frames with `parseServerEvent` (`@syncspace/contracts`), which applies §4 and
+§15 from the receiving side: an unknown event type, an unknown error code or
+revocation reason, and extra payload fields are all tolerated, and a frame
+that does not fit is dropped rather than closing the connection.
 
 There is no server-side session resumption or event replay buffer: the server
 keeps no per-client queue. Recovery is entirely sequence-based.
@@ -635,4 +650,5 @@ of it changes `v`: the additions are compatible changes in the sense of §15.
 | §5, §7, §11 | `RATE_LIMITED` and non-JSON `INVALID_FRAME` carry no `re`; `LIMIT_REACHED` refuses the whole frame; the user topic is not counted | A refused frame is not parsed |
 | §8 | Drain wait bounded by the shutdown budget; behaviour on Redis connection loss | Not stated before |
 | §11 | The per-user connection cap is per instance | Instances share only Redis pub/sub (ADR 0011) |
+| §10.1 | Backoff uses full jitter instead of ±50 %; immediate reconnects are limited to one per stable connection; no attempts while the browser is offline | With ±50 % every client of a restarted gateway waits at least half the step, so reconnects still arrive in waves; full jitter spreads them over the whole interval. The other two were not stated |
 | §16 | `organizations` and `organization_members` are read | Workspace policy facts include the organization role and its soft-deletion |

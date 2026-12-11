@@ -7,4 +7,5 @@ export * from "./invitations.js";
 export * from "./messaging.js";
 export * from "./realtime/v1/events.js";
 export * from "./realtime/v1/protocol.js";
+export * from "./realtime/v1/client.js";
 export * from "./tenancy.js";
