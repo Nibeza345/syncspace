@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Approved design for MVP (M1–M5, MR) |
-| Version | 1.5 (2026-12-11) — M2b: invitations, the purge job, pg-boss under the DML-only role |
+| Version | 1.6 (2026-12-11) — M3a: lock order (§8.1), messaging back end, events after commit, `realtime.republish` |
 | Related | [PRD](../product/PRD.md) · [ADR index](../adr/README.md) · [Schema](../database/SCHEMA.md) · [API](../api/API.md) · [Realtime protocol](../api/REALTIME_PROTOCOL.md) · [Threat model](../security/THREAT_MODEL.md) |
 
 ## 1. Summary
@@ -325,7 +325,9 @@ sequenceDiagram
 ```
 
 Failure handling: a duplicate `clientMessageId` returns the original message
-(step 6 hits the unique constraint). If the publish in step 8 fails, `web`
+(found under the conversation lock before step 5, so a retry consumes no
+sequence; the unique index is the backstop). The `mentions.fanout` job and
+the notification steps arrive in M5; M3 stores mentions only. If the publish in step 8 fails, `web`
 enqueues `realtime.republish`; recipients also self-heal through gap detection
 on the next event or on reconnect.
 
@@ -439,6 +441,31 @@ role changes and session revocation; the full table is in
 - **Redis contents** (complete list): connection tickets (30 s), presence
   (60 s TTL), rate-limit counters, pub/sub channels. Flushing Redis loses
   nothing durable.
+
+### 8.1 Lock order
+
+Transactions that take explicit row locks (`SELECT … FOR UPDATE`) take them
+in one global order, so two transactions can never wait on each other in a
+cycle:
+
+1. **organization** row;
+2. **workspace** rows (several: ascending ID);
+3. **conversation** rows (several: ascending ID).
+
+No code path locks a workspace or organization after it holds a
+conversation. A message send, edit or delete locks only its conversation row
+(the sequence counter, ADR 0009); it never locks the workspace. Ending a
+workspace membership (removal, leave, organization-member removal) holds the
+organization and/or workspace rows, then locks every conversation the user
+belongs to there in ascending ID before deleting their memberships, so a
+send racing the removal either commits first or sees the membership gone.
+Organization creation also locks the creator's `users` row first (the
+per-creator limit); it locks no existing organization, workspace or
+conversation. Foreign-key checks take `KEY SHARE` locks implicitly; they do
+not conflict with each other, and no path waits on one while holding a lock
+later in the order. Every lock helper in `@syncspace/db` repeats this rule
+in its comment. Verified by the removal-versus-50-concurrent-sends test
+(20 runs, no deadlock).
 
 ## 9. Horizontal scaling
 

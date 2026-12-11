@@ -1,14 +1,13 @@
 /**
- * Tenancy, invitation and audit tables (docs/database/SCHEMA.md §4.5–§4.10,
- * §4.20). `invitation_channels` exists from M2b but stays unused until guest
- * invitations arrive with channels in M3, which also adds its foreign key to
- * `conversations`.
+ * Tenancy, invitation and audit tables (docs/database/SCHEMA.md §4.5–§4.9,
+ * §4.20). `invitation_channels` (§4.10) references both an invitation and a
+ * conversation, so it is defined with the messaging tables in
+ * `messaging.ts`.
  */
 import { sql } from "drizzle-orm";
 import {
   check,
   customType,
-  foreignKey,
   index,
   integer,
   inet,
@@ -146,23 +145,6 @@ export const invitations = pgTable(
     check("invitations_max_uses", sql`${t.maxUses} BETWEEN 1 AND 100`),
     check("invitations_use_count", sql`${t.useCount} BETWEEN 0 AND ${t.maxUses}`),
     check("invitations_token_hash_length", sql`octet_length(${t.tokenHash}) = 32`),
-  ],
-);
-
-export const invitationChannels = pgTable(
-  "invitation_channels",
-  {
-    invitationId: uuid("invitation_id").notNull(),
-    conversationId: uuid("conversation_id").notNull(),
-    workspaceId: uuid("workspace_id").notNull(),
-  },
-  (t) => [
-    primaryKey({ name: "invitation_channels_pkey", columns: [t.invitationId, t.conversationId] }),
-    foreignKey({
-      name: "invitation_channels_invitation_fk",
-      columns: [t.workspaceId, t.invitationId],
-      foreignColumns: [invitations.workspaceId, invitations.id],
-    }).onDelete("cascade"),
   ],
 );
 

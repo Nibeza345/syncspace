@@ -1,5 +1,5 @@
-import { eq } from "drizzle-orm";
-import type { Database } from "./client.js";
+import { eq, inArray } from "drizzle-orm";
+import type { Database, Executor } from "./client.js";
 import { sessions, users } from "./schema/identity.js";
 
 /**
@@ -36,4 +36,17 @@ export async function findSessionById(
     .where(eq(sessions.id, sessionId))
     .limit(1);
   return rows[0] ?? null;
+}
+
+/** Public profile fields (API.md §2 `User`) of several users, for event payloads. */
+export async function getUserSummaries(
+  db: Executor,
+  userIds: readonly string[],
+): Promise<Map<string, { id: string; name: string; image: string | null }>> {
+  if (userIds.length === 0) return new Map();
+  const rows = await db
+    .select({ id: users.id, name: users.name, image: users.image })
+    .from(users)
+    .where(inArray(users.id, [...userIds]));
+  return new Map(rows.map((row) => [row.id, row]));
 }

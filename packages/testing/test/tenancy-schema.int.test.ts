@@ -209,6 +209,11 @@ describe("invitation tables (SCHEMA §4.9–§4.10)", () => {
         ORDER BY 1, 2`,
     );
     expect(rows).toEqual([
+      // Added by migration 0004 with the conversations table (SCHEMA §4.10).
+      {
+        table: "invitation_channels",
+        def: "FOREIGN KEY (workspace_id, conversation_id) REFERENCES conversations(workspace_id, id) ON DELETE CASCADE",
+      },
       {
         table: "invitation_channels",
         def: "FOREIGN KEY (workspace_id, invitation_id) REFERENCES invitations(workspace_id, id) ON DELETE CASCADE",

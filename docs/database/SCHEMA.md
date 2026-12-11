@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5); deferred tables sketched in §6 |
-| Version | 1.4 (2026-12-11) — M2b: `invitations`, `invitation_channels` and `workspace_members.invitation_id` migrated (`0003_invitations`) |
+| Version | 1.5 (2026-12-11) — M3a: `conversations`, `conversation_members`, `messages`, `message_mentions` and the `invitation_channels` conversation FK migrated, default channels backfilled (`0004_messaging`) |
 | Engine | PostgreSQL 18 (one database, schema `public`; pg-boss owns schema `pgboss`) |
 | Related | [ADR 0006](../adr/0006-drizzle-orm.md) · [ADR 0009](../adr/0009-message-ordering.md) · [ADR 0013](../adr/0013-uuidv7-and-tenant-keys.md) · [API](../api/API.md) |
 
@@ -389,10 +389,12 @@ Channels a guest invitation grants on acceptance.
 | `workspace_id` | uuid | NN | | |
 
 - FK `(workspace_id, invitation_id) → invitations(workspace_id, id)` ON DELETE CASCADE.
-- FK `(workspace_id, conversation_id) → conversations(workspace_id, id)` ON DELETE CASCADE.
-  **Added in M3** with `conversations`; until then the table exists, has its
-  primary key and the invitation FK, and stays empty (guest invitations
-  arrive with channels).
+- FK `invitation_channels_conversation_fk (workspace_id, conversation_id) → conversations(workspace_id, id)` ON DELETE CASCADE.
+  Added by migration `0004_messaging` (M3a) with `conversations`; until then
+  the table had its primary key and the invitation FK and stayed empty.
+  The composite key means a grant can only name a channel of the
+  invitation's own workspace. A soft-deleted or archived channel keeps its
+  grant row; acceptance skips it (API §4.4).
 - PK `(invitation_id, conversation_id)` — load grants on accept.
 
 ### 4.11 `conversations`
@@ -409,7 +411,7 @@ read state, sequencing and realtime topics have one implementation.
 | `name` | text | null | | Channels only: 1–80 chars, `^[a-z0-9][a-z0-9-]*$`. `CHECK ((kind = 'channel') = (name IS NOT NULL))` |
 | `topic` | text | null | | ≤ 250 chars |
 | `is_default` | boolean | NN | `false` | The `general` channel |
-| `dm_key` | text | null | | `dm`/`group_dm` only: hex SHA-256 of the sorted participant user IDs. `CHECK ((kind = 'channel') = (dm_key IS NULL))` |
+| `dm_key` | text | null | | `dm`/`group_dm` only: lowercase hex SHA-256 of the participant user IDs (the creator included), lowercased, sorted and joined with `,`. `CHECK ((kind = 'channel') = (dm_key IS NULL))` |
 | `last_sequence` | bigint | NN | `0` | Per-conversation event counter (ADR 0009) |
 | `last_message_sequence` | bigint | NN | `0` | `sequence` of the newest message |
 | `last_message_at` | timestamptz | null | | |
@@ -427,6 +429,24 @@ read state, sequencing and realtime topics have one implementation.
 - Unique: `conversations_default_key (workspace_id) WHERE is_default` — one default channel per workspace; auto-join lookup.
 - Index: `conversations_public_idx (workspace_id, name) WHERE kind = 'channel' AND visibility = 'public' AND deleted_at IS NULL` — browse public channels.
 - Index: `conversations_deleted_at_idx (deleted_at) WHERE deleted_at IS NOT NULL` — purge job.
+- Checks (named as in the migration): `conversations_visibility`,
+  `conversations_name_kind`, `conversations_name_format`,
+  `conversations_topic_length` and `conversations_dm_key_kind` (as in the
+  table), plus three that make invalid states unrepresentable:
+  `conversations_dm_key_format` (`dm_key ~ '^[0-9a-f]{64}$'`),
+  `conversations_default_public_channel` (`NOT is_default OR (kind = 'channel' AND visibility = 'public')`)
+  and `conversations_sequences`
+  (`0 <= last_message_sequence <= last_sequence`).
+- **Default channel.** Creating a workspace (with an organization, or in an
+  existing one) creates its `general` channel (`is_default`, public) in the
+  same transaction and adds the creator. Migration `0004_messaging` ends with
+  a hand-written backfill: every live workspace gets its default channel,
+  created by the workspace's creator, and every current member except guests
+  joins it with `last_read_sequence` at the head. `messaging-schema.int.test.ts`
+  migrates a seeded database from the M2 schema and asserts exactly one
+  default channel per live workspace with the right members.
+- Migration `0004_messaging` (M3a); `messaging-schema.int.test.ts` asserts
+  every constraint, index and foreign-key action of §4.10–§4.14.
 
 ### 4.12 `conversation_members`
 
@@ -444,7 +464,13 @@ read state, sequencing and realtime topics have one implementation.
 - FK `(workspace_id, user_id) → workspace_members(workspace_id, user_id)` ON DELETE CASCADE — losing workspace membership removes all conversation memberships.
 - PK `(conversation_id, user_id)` — the authorization lookup for read, send and subscribe; member list.
 - Index: `conversation_members_user_idx (workspace_id, user_id)` — "my conversations in this workspace" (sidebar); FK cascade.
-- Hard delete.
+- Check: `conversation_members_last_read (last_read_sequence >= 0)`.
+- Read position moves forward only:
+  `UPDATE conversation_members SET last_read_sequence = greatest(last_read_sequence, least($seq, conversations.last_message_sequence))`.
+  Sending a message advances the author's position to it.
+- Hard delete. When a workspace membership ends, the service deletes the
+  rows explicitly in the same transaction (after locking the conversations,
+  ARCHITECTURE §8.1); the FK cascade is the backstop.
 
 **DM membership restore.** A participant's row in a `dm` or `group_dm` can go
 missing: removal from the workspace cascades it away, and the person may later
@@ -499,20 +525,35 @@ concurrent `dm.create` calls for the same key restore each row once.
 
 - FK `(workspace_id, conversation_id) → conversations(workspace_id, id)` ON DELETE CASCADE.
 - Unique: `messages_workspace_id_key (workspace_id, id)` — target of the composite FKs from `message_mentions` and `notifications`.
-- Unique: `messages_conversation_sequence_key (conversation_id, sequence) INCLUDE (author_id, deleted_at)` — history pages (`ORDER BY sequence DESC`), and index-only unread counts.
+- Unique: `messages_conversation_sequence_key (conversation_id, sequence) INCLUDE (author_id, deleted_at)` — history pages (`ORDER BY sequence DESC`), and index-only unread counts. The `INCLUDE` clause is hand-written in the migration.
+- Unread count (exact): `count(*) WHERE conversation_id = $1 AND sequence > last_read_sequence AND deleted_at IS NULL AND author_id <> $me`
+  — an index-only range scan of the key above. The server does not cap it;
+  clients display more than 99 as "99+" (FR-041). Mention count: the same
+  range joined to `message_mentions` by primary key.
+- Checks (named as in the migration): `messages_sequence_positive`,
+  `messages_updated_sequence`, `messages_body_length` (`char_length(body) <= 4000`)
+  and `messages_tombstone_body`. The API trims bodies and requires 1–4,000
+  characters; the database allows `''` only for tombstones.
 - Unique: `messages_idempotency_key (conversation_id, author_id, client_message_id)` — duplicate-send detection.
 - Index: `messages_conversation_updated_idx (conversation_id, updated_sequence)` — resync "everything changed after N".
 - Sequence assignment (same transaction as the insert):
   `UPDATE conversations SET last_sequence = last_sequence + 1, … WHERE id = $1 RETURNING last_sequence`.
-  The row lock serializes writers per conversation.
+  The row lock serializes writers per conversation; the send takes it first
+  (`SELECT … FOR UPDATE`), then looks up `messages_idempotency_key`, so a
+  repeated `clientMessageId` returns the original without consuming a
+  sequence. Edits and deletes take a new counter value into
+  `updated_sequence` and leave `last_message_sequence` unchanged.
 - Soft delete: tombstone. The row stays, `body` is set to `''`, mentions and
   notifications for it are deleted. Tombstones are permanent until the
   conversation is purged.
 
 ### 4.14 `message_mentions`
 
-The validated set of users a message mentions (only people who could read the
-conversation when it was sent or edited).
+The validated set of users a message mentions: `<@user-id>` tokens in the
+body that name a current member of the conversation when it was sent or
+edited, never the author, at most 50 per message. Mentions of anyone else
+(including non-members who could preview a public channel) are not stored.
+An edit replaces the set; a tombstone deletes it.
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|

@@ -163,6 +163,11 @@ export async function countOrganizationOwners(
 /**
  * Locks a live workspace row for the rest of the transaction (the last-owner
  * invariant, PERMISSIONS §5 rule 5). Returns false if it is missing or deleted.
+ *
+ * LOCK ORDER (ARCHITECTURE §8.1): row locks are always taken in this order:
+ * organization → workspace → conversations in ascending ID. No code path
+ * locks a workspace or organization after a conversation. Message sends
+ * lock only the conversation row.
  */
 export async function lockWorkspace(tx: Transaction, workspaceId: string): Promise<boolean> {
   const rows = await tx
@@ -173,7 +178,14 @@ export async function lockWorkspace(tx: Transaction, workspaceId: string): Promi
   return rows.length === 1;
 }
 
-/** Locks a live organization row for the rest of the transaction. */
+/**
+ * Locks a live organization row for the rest of the transaction.
+ *
+ * LOCK ORDER (ARCHITECTURE §8.1): row locks are always taken in this order:
+ * organization → workspace → conversations in ascending ID. No code path
+ * locks a workspace or organization after a conversation. Message sends
+ * lock only the conversation row.
+ */
 export async function lockOrganization(tx: Transaction, organizationId: string): Promise<boolean> {
   const rows = await tx
     .select({ id: organizations.id })
@@ -185,7 +197,14 @@ export async function lockOrganization(tx: Transaction, organizationId: string):
 
 /**
  * Serializes one user's organization creation, so the per-creator limit
- * (API §5) holds under concurrent requests.
+ * (API §5) holds under concurrent requests. Only organization creation
+ * takes it, before any other lock, and it locks no existing organization,
+ * workspace or conversation.
+ *
+ * LOCK ORDER (ARCHITECTURE §8.1): row locks are always taken in this order:
+ * organization → workspace → conversations in ascending ID. No code path
+ * locks a workspace or organization after a conversation. Message sends
+ * lock only the conversation row.
  */
 export async function lockUser(tx: Transaction, userId: string): Promise<boolean> {
   const rows = await tx
@@ -198,7 +217,13 @@ export async function lockUser(tx: Transaction, userId: string): Promise<boolean
 
 /**
  * Locks live workspaces of an organization where the user is a member, in ID
- * order (a stable order avoids deadlocks with other multi-row locks).
+ * order (a stable order avoids deadlocks with other multi-row locks). The
+ * caller already holds the organization row.
+ *
+ * LOCK ORDER (ARCHITECTURE §8.1): row locks are always taken in this order:
+ * organization → workspace → conversations in ascending ID. No code path
+ * locks a workspace or organization after a conversation. Message sends
+ * lock only the conversation row.
  */
 export async function lockMemberWorkspacesInOrganization(
   tx: Transaction,
@@ -697,7 +722,7 @@ export interface AuditEntryInput {
   workspaceId: string | null;
   actorId: string | null;
   action: string;
-  targetType: "user" | "workspace" | "organization" | "session" | "invitation";
+  targetType: "user" | "workspace" | "organization" | "session" | "invitation" | "conversation";
   targetId: string | null;
   metadata: Record<string, unknown>;
   ip: string | null;
