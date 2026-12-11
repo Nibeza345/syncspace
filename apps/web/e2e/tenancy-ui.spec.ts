@@ -237,6 +237,9 @@ test.describe("members", () => {
       ORIGIN,
     );
     expect(removed.status()).toBe(204);
+    // Since M3c the open page hears `workspace.access_revoked` and leaves the
+    // workspace by itself; wait for that so it cannot abort the navigation below.
+    await memberPage.waitForURL((url) => !url.pathname.startsWith(`/w/${workspaceId}`));
     const response = await memberPage.goto(`/w/${workspaceId}`);
     expect(response?.status()).toBe(404);
     await Promise.all([ownerContext.close(), memberContext.close()]);

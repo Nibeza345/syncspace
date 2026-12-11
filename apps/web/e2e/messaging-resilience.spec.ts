@@ -199,16 +199,20 @@ test("the gateway is killed and started again mid-conversation: the client recon
   await expect(messages(a.page)).toHaveCount(2);
   await sendAs(team.members[0]!.client, team.channelId, "also during the outage, by API");
   await say(a.page, "and a third one");
-  await expect(messages(a.page)).toHaveCount(3);
-  expect(await bodyTexts(b.page)).toEqual(["before the outage"]);
-
-  gateway = await startOwnGateway(ports);
   const expected = [
     "before the outage",
     "sent during the outage",
     "also during the outage, by API",
     "and a third one",
   ];
+  // The answer to that send carries a sequence two ahead of what this
+  // browser holds, which is a gap: it asks the sync endpoint and has the
+  // other person's message too, in its place. The idle browser has no such
+  // signal and waits for the gateway.
+  await expect.poll(() => bodyTexts(a.page), { timeout: 10_000 }).toEqual(expected);
+  expect(await bodyTexts(b.page)).toEqual(["before the outage"]);
+
+  gateway = await startOwnGateway(ports);
   for (const page of [a.page, b.page]) {
     await expect(status(page)).toHaveAttribute("data-status", "online", { timeout: 60_000 });
     await expect.poll(() => bodyTexts(page), { timeout: 10_000 }).toEqual(expected);
