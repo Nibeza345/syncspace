@@ -1,13 +1,16 @@
 /**
- * Tenancy and audit tables (docs/database/SCHEMA.md §4.5–§4.8, §4.20).
- *
- * `workspace_members.invitation_id` arrives with `invitations` in M2b, where
- * its foreign key can be declared; until then the column does not exist.
+ * Tenancy, invitation and audit tables (docs/database/SCHEMA.md §4.5–§4.10,
+ * §4.20). `invitation_channels` exists from M2b but stays unused until guest
+ * invitations arrive with channels in M3, which also adds its foreign key to
+ * `conversations`.
  */
 import { sql } from "drizzle-orm";
 import {
   check,
+  customType,
+  foreignKey,
   index,
+  integer,
   inet,
   jsonb,
   pgEnum,
@@ -15,6 +18,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -108,6 +112,60 @@ export const workspaces = pgTable(
   ],
 );
 
+/** PostgreSQL `bytea`, read and written as a Node Buffer. */
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType: () => "bytea",
+});
+
+export const invitations = pgTable(
+  "invitations",
+  {
+    id: id(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    role: workspaceRole("role").notNull(),
+    /** SHA-256 of the 32-byte credential; the credential itself is never stored. */
+    tokenHash: bytea("token_hash").notNull(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    maxUses: integer("max_uses").notNull().default(1),
+    useCount: integer("use_count").notNull().default(0),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedBy: uuid("revoked_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("invitations_token_hash_key").on(t.tokenHash),
+    unique("invitations_workspace_id_id_key").on(t.workspaceId, t.id),
+    // DESC NULLS FIRST is plain `ORDER BY id DESC`, the keyset order.
+    index("invitations_workspace_idx").on(t.workspaceId, t.id.desc().nullsFirst()),
+    check("invitations_role", sql`${t.role} IN ('member', 'guest')`),
+    check("invitations_max_uses", sql`${t.maxUses} BETWEEN 1 AND 100`),
+    check("invitations_use_count", sql`${t.useCount} BETWEEN 0 AND ${t.maxUses}`),
+    check("invitations_token_hash_length", sql`octet_length(${t.tokenHash}) = 32`),
+  ],
+);
+
+export const invitationChannels = pgTable(
+  "invitation_channels",
+  {
+    invitationId: uuid("invitation_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ name: "invitation_channels_pkey", columns: [t.invitationId, t.conversationId] }),
+    foreignKey({
+      name: "invitation_channels_invitation_fk",
+      columns: [t.workspaceId, t.invitationId],
+      foreignColumns: [invitations.workspaceId, invitations.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const workspaceMembers = pgTable(
   "workspace_members",
   {
@@ -119,6 +177,9 @@ export const workspaceMembers = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     role: workspaceRole("role").notNull(),
     invitedBy: uuid("invited_by").references(() => users.id, { onDelete: "set null" }),
+    invitationId: uuid("invitation_id").references(() => invitations.id, {
+      onDelete: "set null",
+    }),
     joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

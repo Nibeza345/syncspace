@@ -126,6 +126,7 @@ describe("tenancy tables (SCHEMA §4.5–§4.8)", () => {
       { table: "organization_members", column: "organization_id", action: "c" },
       { table: "organization_members", column: "user_id", action: "c" },
       { table: "organizations", column: "created_by", action: "r" },
+      { table: "workspace_members", column: "invitation_id", action: "n" },
       { table: "workspace_members", column: "invited_by", action: "n" },
       { table: "workspace_members", column: "user_id", action: "c" },
       { table: "workspace_members", column: "workspace_id", action: "c" },
@@ -172,6 +173,104 @@ describe("tenancy tables (SCHEMA §4.5–§4.8)", () => {
       [org, workspace],
     );
     expect(Number(left.rows[0]?.n)).toBe(0);
+  });
+});
+
+describe("invitation tables (SCHEMA §4.9–§4.10)", () => {
+  it("has the documented checks, unique keys and index", async () => {
+    const checks = await owner.query<{ conname: string; def: string }>(
+      `SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint
+        WHERE conrelid = 'invitations'::regclass AND contype IN ('c', 'u') ORDER BY conname`,
+    );
+    const def = new Map(checks.rows.map((row) => [row.conname, row.def]));
+    expect(def.get("invitations_role")).toMatch(
+      /role = ANY \(ARRAY\['member'::workspace_role, 'guest'::workspace_role\]\)/,
+    );
+    expect(def.get("invitations_max_uses")).toMatch(/max_uses >= 1\) AND \(max_uses <= 100/);
+    expect(def.get("invitations_use_count")).toMatch(
+      /use_count >= 0\) AND \(use_count <= max_uses/,
+    );
+    expect(def.get("invitations_token_hash_length")).toMatch(/octet_length\(token_hash\) = 32/);
+    expect(def.get("invitations_workspace_id_id_key")).toBe("UNIQUE (workspace_id, id)");
+    const indexes = await owner.query<{ indexname: string; indexdef: string }>(
+      "SELECT indexname, indexdef FROM pg_indexes WHERE tablename IN ('invitations', 'invitation_channels')",
+    );
+    const index = new Map(indexes.rows.map((row) => [row.indexname, row.indexdef]));
+    expect(index.get("invitations_token_hash_key")).toMatch(/UNIQUE INDEX .*\(token_hash\)/);
+    expect(index.get("invitations_workspace_idx")).toMatch(/\(workspace_id, id DESC\)$/);
+    expect(index.get("invitation_channels_pkey")).toMatch(/\(invitation_id, conversation_id\)/);
+  });
+
+  it("uses the documented foreign keys and on-delete actions", async () => {
+    const { rows } = await owner.query<{ table: string; def: string }>(
+      `SELECT conrelid::regclass::text AS table, pg_get_constraintdef(oid) AS def
+         FROM pg_constraint
+        WHERE contype = 'f' AND conrelid::regclass::text IN ('invitations', 'invitation_channels')
+        ORDER BY 1, 2`,
+    );
+    expect(rows).toEqual([
+      {
+        table: "invitation_channels",
+        def: "FOREIGN KEY (workspace_id, invitation_id) REFERENCES invitations(workspace_id, id) ON DELETE CASCADE",
+      },
+      {
+        table: "invitations",
+        def: "FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT",
+      },
+      {
+        table: "invitations",
+        def: "FOREIGN KEY (revoked_by) REFERENCES users(id) ON DELETE SET NULL",
+      },
+      {
+        table: "invitations",
+        def: "FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE",
+      },
+    ]);
+  });
+
+  it("rejects admin and owner invitations, out-of-range uses and short hashes", async () => {
+    const user = await newUser();
+    const org = await newOrganization(user);
+    const workspace = newId();
+    await app.query(
+      "INSERT INTO workspaces (id, organization_id, name, slug, created_by) VALUES ($1, $2, 'W', 'w-inv', $3)",
+      [workspace, org, user],
+    );
+    const insert = (role: string, maxUses: number, useCount: number, hashBytes = 32) =>
+      app.query(
+        `INSERT INTO invitations (workspace_id, role, token_hash, created_by, expires_at, max_uses, use_count)
+         VALUES ($1, $2, $3, $4, now() + interval '1 day', $5, $6)`,
+        [
+          workspace,
+          role,
+          Buffer.alloc(hashBytes, Math.floor(Math.random() * 255)),
+          user,
+          maxUses,
+          useCount,
+        ],
+      );
+    expect(await sqlState(() => insert("admin", 1, 0))).toBe("23514");
+    expect(await sqlState(() => insert("owner", 1, 0))).toBe("23514");
+    expect(await sqlState(() => insert("member", 0, 0))).toBe("23514");
+    expect(await sqlState(() => insert("member", 101, 0))).toBe("23514");
+    expect(await sqlState(() => insert("member", 2, 3))).toBe("23514");
+    expect(await sqlState(() => insert("member", 1, 0, 16))).toBe("23514");
+    expect(await sqlState(() => insert("member", 5, 0))).toBeUndefined();
+    expect(await sqlState(() => insert("guest", 5, 0))).toBeUndefined();
+  });
+
+  it("gives the application role DML on both tables", async () => {
+    const { rows } = await owner.query<{ table_name: string; privileges: string[] }>(
+      `SELECT table_name, array_agg(privilege_type ORDER BY privilege_type)::text[] AS privileges
+         FROM information_schema.role_table_grants
+        WHERE grantee = 'syncspace_app' AND table_name IN ('invitations', 'invitation_channels')
+        GROUP BY table_name ORDER BY table_name`,
+    );
+    const dml = ["DELETE", "INSERT", "SELECT", "UPDATE"];
+    expect(rows).toEqual([
+      { table_name: "invitation_channels", privileges: dml },
+      { table_name: "invitations", privileges: dml },
+    ]);
   });
 });
 

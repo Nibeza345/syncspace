@@ -326,6 +326,19 @@ export async function insertOrganizationMember(
   await db.insert(organizationMembers).values(values);
 }
 
+/** Adds the organization membership unless it exists (its role is kept). Returns true if added. */
+export async function ensureOrganizationMember(
+  db: Executor,
+  values: { organizationId: string; userId: string; role: OrgRole },
+): Promise<boolean> {
+  const rows = await db
+    .insert(organizationMembers)
+    .values(values)
+    .onConflictDoNothing()
+    .returning({ userId: organizationMembers.userId });
+  return rows.length === 1;
+}
+
 export interface OrganizationMemberRow {
   userId: string;
   name: string;
@@ -582,7 +595,13 @@ const workspaceMemberColumns = {
 
 export async function insertWorkspaceMember(
   db: Executor,
-  values: { workspaceId: string; userId: string; role: WorkspaceRole; invitedBy?: string },
+  values: {
+    workspaceId: string;
+    userId: string;
+    role: WorkspaceRole;
+    invitedBy?: string;
+    invitationId?: string;
+  },
 ): Promise<void> {
   await db.insert(workspaceMembers).values(values);
 }
@@ -678,7 +697,7 @@ export interface AuditEntryInput {
   workspaceId: string | null;
   actorId: string | null;
   action: string;
-  targetType: "user" | "workspace" | "organization" | "session";
+  targetType: "user" | "workspace" | "organization" | "session" | "invitation";
   targetId: string | null;
   metadata: Record<string, unknown>;
   ip: string | null;

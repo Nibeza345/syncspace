@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5); deferred tables sketched in §6 |
-| Version | 1.3 (2026-12-08) — M2a: tenancy tables and `audit_log` migrated (`0002_tenancy`) |
+| Version | 1.4 (2026-12-11) — M2b: `invitations`, `invitation_channels` and `workspace_members.invitation_id` migrated (`0003_invitations`) |
 | Engine | PostgreSQL 18 (one database, schema `public`; pg-boss owns schema `pgboss`) |
 | Related | [ADR 0006](../adr/0006-drizzle-orm.md) · [ADR 0009](../adr/0009-message-ordering.md) · [ADR 0013](../adr/0013-uuidv7-and-tenant-keys.md) · [API](../api/API.md) |
 
@@ -337,7 +337,7 @@ The single source of truth for resource permissions.
 | `user_id` | uuid | NN | | PK part; FK → `users(id)` ON DELETE CASCADE |
 | `role` | workspace_role | NN | | |
 | `invited_by` | uuid | null | | FK → `users(id)` ON DELETE SET NULL |
-| `invitation_id` | uuid | null | | FK → `invitations(id)` ON DELETE SET NULL. **Added in M2b** with the `invitations` table; the M2a migration does not create it |
+| `invitation_id` | uuid | null | | FK → `invitations(id)` ON DELETE SET NULL. Added by migration `0003_invitations` (M2b) |
 | `joined_at` | timestamptz | NN | `now()` | |
 
 - PK `(workspace_id, user_id)` — the policy lookup on every request; member list.
@@ -367,6 +367,11 @@ The single source of truth for resource permissions.
 - Unique: `invitations_token_hash_key (token_hash)` — preview and accept lookup.
 - Unique: `(workspace_id, id)` — target of composite FKs.
 - Index: `invitations_workspace_idx (workspace_id, id DESC)` — list invitations.
+- Checks: `invitations_role`, `invitations_max_uses`, `invitations_use_count`
+  (as in the table), and `invitations_token_hash_length`
+  (`octet_length(token_hash) = 32`), so only a SHA-256 can be stored.
+- Migration `0003_invitations` (M2b); `tenancy-schema.int.test.ts` asserts
+  every constraint above.
 - Acceptance is one statement:
   `UPDATE invitations SET use_count = use_count + 1 WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now() AND use_count < max_uses RETURNING …`,
   so concurrent accepts cannot exceed `max_uses`.
@@ -385,6 +390,9 @@ Channels a guest invitation grants on acceptance.
 
 - FK `(workspace_id, invitation_id) → invitations(workspace_id, id)` ON DELETE CASCADE.
 - FK `(workspace_id, conversation_id) → conversations(workspace_id, id)` ON DELETE CASCADE.
+  **Added in M3** with `conversations`; until then the table exists, has its
+  primary key and the invitation FK, and stays empty (guest invitations
+  arrive with channels).
 - PK `(invitation_id, conversation_id)` — load grants on accept.
 
 ### 4.11 `conversations`
