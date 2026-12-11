@@ -50,6 +50,30 @@ async function ownerQuery(ownerUrl: string, sql: string): Promise<void> {
   }
 }
 
+/**
+ * Drops a test database. A closed pool's backends exit a moment after its
+ * sockets close; until then `DROP … WITH (FORCE)` would try to terminate
+ * them, which the owner role may not do for `syncspace_app` sessions
+ * (42501). So wait, up to 5 seconds, until no other session is connected.
+ */
+async function dropDatabase(ownerUrl: string, name: string): Promise<void> {
+  const client = new pg.Client({ connectionString: ownerUrl, application_name: "syncspace-test" });
+  await client.connect();
+  try {
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const { rows } = await client.query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+        [name],
+      );
+      if ((rows[0]?.n ?? 0) === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await client.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+  } finally {
+    await client.end();
+  }
+}
+
 export interface TestDatabase {
   name: string;
   /** Connect as `syncspace_app`: DML only. */
@@ -77,7 +101,7 @@ export async function createTestDatabase(options: TestDatabaseOptions = {}): Pro
     name,
     appUrl: withDatabase(env.appUrl, name),
     ownerUrl: withDatabase(env.ownerUrl, name),
-    drop: () => ownerQuery(env.ownerUrl, `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`),
+    drop: () => dropDatabase(env.ownerUrl, name),
   };
   if (options.migrate !== false) {
     try {
