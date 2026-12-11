@@ -39,7 +39,9 @@ export function InviteFlow({ signedIn }: { signedIn: boolean }) {
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState<string | undefined>();
 
-  // Runs before paint: take the credential out of the address bar at once.
+  // The inline script on the page (`fragment-script.ts`) has normally moved
+  // the credential already, before hydration. This repeats it in case the
+  // fragment changed after load (a second link pasted into the same tab).
   useLayoutEffect(() => {
     const fromFragment = window.location.hash.slice(1);
     if (fromFragment !== "") {

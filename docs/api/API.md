@@ -273,8 +273,11 @@ The invitation link is `<APP_ORIGIN>/invite#<credential>`. The credential is
 32 random bytes from a CSPRNG, base64url-encoded (43 characters); only its
 SHA-256 is stored (`invitations.token_hash`). It sits in the URL fragment, so
 it is never sent in a request line, stored in server logs or leaked through
-`Referer`; the `/invite` page moves it to `sessionStorage`, removes the
-fragment from the address bar and sends it in request bodies only. The plain
+`Referer`. On `/invite` an inline script carrying the request's CSP nonce
+runs while the HTML is parsed, before hydration and before
+`DOMContentLoaded`: it moves the credential to `sessionStorage` and removes
+the fragment with `history.replaceState`. The page then sends the credential
+in request bodies only. The plain
 credential appears in exactly one response: the create response.
 
 **Invalid credentials.** Unknown, malformed, expired, revoked and exhausted

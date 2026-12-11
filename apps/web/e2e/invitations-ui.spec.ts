@@ -78,7 +78,21 @@ test.describe("journey J2: joining through an invitation link (M2 criterion 1)",
         await elsewhere.close();
       }
       const page = await visitor.newPage();
-      await page.goto(link);
+      // Record the address at the first DOMContentLoaded: the inline script
+      // must have removed the fragment by then, before hydration.
+      await page.addInitScript(() => {
+        document.addEventListener(
+          "DOMContentLoaded",
+          () => {
+            (window as unknown as { hrefAtDcl?: string }).hrefAtDcl ??= window.location.href;
+          },
+          { once: true },
+        );
+      });
+      await page.goto(link, { waitUntil: "domcontentloaded" });
+      expect(
+        await page.evaluate(() => (window as unknown as { hrefAtDcl?: string }).hrefAtDcl),
+      ).toBe(`${MAIN_URL}/invite`);
       await expect(page.getByRole("heading", { name: "You have been invited" })).toBeVisible();
       // The fragment is gone from the address bar; the credential sits in sessionStorage.
       expect(page.url()).toBe(`${MAIN_URL}/invite`);

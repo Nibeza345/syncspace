@@ -600,7 +600,9 @@ Full analysis: [THREAT_MODEL.md](../security/THREAT_MODEL.md).
   The integration suite runs twice, against Redis and
   against Valkey. Third-party actions are pinned to commit SHAs and the
   workflow token is read-only. The documentation consistency check
-  (`pnpm check:docs`) runs in CI since M1b.
+  (`pnpm check:docs`) runs in CI since M1b. A newer push cancels an
+  unfinished run for the same branch or pull request, except on `main`:
+  since M3a every commit on `main` gets a finished run.
 
 ## 14. Deployment assumptions
 
