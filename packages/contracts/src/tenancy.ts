@@ -174,9 +174,13 @@ export const organizationMemberSchema = z.object({
 export const auditEntrySchema = z.object({
   id: z.uuid(),
   actorId: z.uuid().nullable(),
+  /** The actor's current name from `users` (null for system actions). */
+  actorName: z.string().nullable(),
   action: z.string(),
   targetType: z.string(),
   targetId: z.uuid().nullable(),
+  /** The target's current name when the target is a user, else null. */
+  targetName: z.string().nullable(),
   metadata: z.record(z.string(), z.unknown()),
   createdAt: z.iso.datetime(),
 });

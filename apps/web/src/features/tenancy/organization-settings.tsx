@@ -391,7 +391,6 @@ export function OrganizationSettings({
         <Section id="org-audit" title="Audit log">
           <AuditLog
             url={`/api/v1/organizations/${organization.id}/audit-log`}
-            names={{}}
             currentUserId={currentUserId}
           />
         </Section>

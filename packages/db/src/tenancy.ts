@@ -1,4 +1,5 @@
 import { and, asc, count, desc, eq, gt, ilike, inArray, isNull, lt, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { Executor, Transaction } from "./client.js";
 import { users } from "./schema/identity.js";
 import {
@@ -686,6 +687,9 @@ export interface AuditEntryInput {
 export interface AuditEntryRow {
   id: string;
   actorId: string | null;
+  /** From `users`, so former members keep their name ("Deleted user" after erasure). */
+  actorName: string | null;
+  targetName: string | null;
   action: string;
   targetType: string;
   targetId: string | null;
@@ -715,10 +719,14 @@ export async function listAuditEntries(
     "workspaceId" in scope
       ? eq(auditLog.workspaceId, scope.workspaceId)
       : and(eq(auditLog.organizationId, scope.organizationId), isNull(auditLog.workspaceId));
+  const actor = alias(users, "actor");
+  const target = alias(users, "target");
   return db
     .select({
       id: auditLog.id,
       actorId: auditLog.actorId,
+      actorName: actor.name,
+      targetName: target.name,
       action: auditLog.action,
       targetType: auditLog.targetType,
       targetId: auditLog.targetId,
@@ -726,6 +734,8 @@ export async function listAuditEntries(
       createdAt: auditLog.createdAt,
     })
     .from(auditLog)
+    .leftJoin(actor, eq(actor.id, auditLog.actorId))
+    .leftJoin(target, and(eq(target.id, auditLog.targetId), eq(auditLog.targetType, "user")))
     .where(
       and(
         scopeFilter,

@@ -23,9 +23,11 @@ export function auditEntryView(row: AuditEntryRow): AuditEntry {
   return {
     id: row.id,
     actorId: row.actorId,
+    actorName: row.actorName,
     action: row.action,
     targetType: row.targetType,
     targetId: row.targetId,
+    targetName: row.targetName,
     metadata: row.metadata,
     createdAt: row.createdAt.toISOString(),
   };

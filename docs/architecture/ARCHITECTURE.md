@@ -238,6 +238,7 @@ syncspace/
 ├── apps/
 │   ├── web/                  Next.js 16 app
 │   │   ├── src/app/          routes: (auth), (app)/(account)/{home,onboarding,settings,o/[organizationId]}, (app)/w/[workspaceId]/..., (dev)/showcase, api/v1/..., api/auth/[...all]
+│   │   │                     URLs: /w/{workspaceId}/…, /o/{organizationId}/settings (organization owners), /onboarding, /home, /settings/account
 │   │   ├── src/components/   design system components (ui/), client providers
 │   │   ├── src/styles/       design tokens (tokens.css; the only file with colour values)
 │   │   ├── src/features/     UI by feature: auth, account, shell, tenancy (onboarding, workspace shell, members, settings, audit), showcase; later messaging, documents, notifications

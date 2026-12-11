@@ -162,9 +162,10 @@ Every endpoint can return `400`, `401`, `413`, `422`, `429`, `500`. The
   "conversationId": "uuid", "messageId": "uuid", "messageSequence": 415,
   "excerpt": "Ship it, @Mei", "readAt": null, "createdAt": "…" }
 
-// AuditEntry
-{ "id": "uuid", "actorId": "uuid", "action": "workspace.member.removed",
-  "targetType": "user", "targetId": "uuid", "metadata": { "role": "guest" },
+// AuditEntry — names come from `users` at read time, so former members keep
+// theirs ("Deleted user" after operator erasure); targetName only for user targets
+{ "id": "uuid", "actorId": "uuid", "actorName": "Mei Tanaka", "action": "workspace.member.removed",
+  "targetType": "user", "targetId": "uuid", "targetName": "Lin Park", "metadata": { "role": "guest" },
   "createdAt": "…" }
 ```
 

@@ -296,6 +296,29 @@ describe("removal", () => {
     expect(await auditActions(workspaceId)).toContain("workspace.member.removed");
   });
 
+  it("the audit log names former members from users, and erased users as 'Deleted user'", async () => {
+    const owner = await newUser("Olive Owner");
+    const member = await newUser("Fiona Former");
+    const { organizationId, workspaceId } = await newTenant(owner);
+    await addMember(organizationId, workspaceId, member, "member");
+    await updateMemberRole(as(owner), workspaceId, member, "guest");
+    await removeMember(as(owner), workspaceId, member);
+
+    const { data } = await listWorkspaceAudit(as(owner), workspaceId, { limit: 10 });
+    const removal = data.find((entry) => entry.action === "workspace.member.removed");
+    expect(removal).toMatchObject({ actorName: "Olive Owner", targetName: "Fiona Former" });
+
+    // Operator erasure (SCHEMA §5) renames the user; the log follows.
+    await pool.query("UPDATE users SET name = 'Deleted user' WHERE id = $1", [member]);
+    const after = await listWorkspaceAudit(as(owner), workspaceId, { limit: 10 });
+    for (const entry of after.data.filter((e) => e.targetId === member)) {
+      expect(entry.targetName).toBe("Deleted user");
+    }
+    // Non-user targets carry no name.
+    const created = after.data.find((entry) => entry.action === "workspace.created");
+    expect(created?.targetName).toBeNull();
+  });
+
   it("removing an organization member removes all their workspace memberships", async () => {
     const owner = await newUser();
     const member = await newUser();

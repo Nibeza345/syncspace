@@ -24,19 +24,22 @@ const ACTIONS: Record<string, string> = {
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-/** People are identified by ID in the audit log; names come from a lookup the page passes in. */
-function who(id: string | null, names: Record<string, string>, me: string): string {
+/**
+ * The server resolves names from `users`, so former members keep their
+ * name ("Deleted user" after an operator erasure).
+ */
+function who(id: string | null, name: string | null, me: string): string {
   if (id === null) return "System";
   if (id === me) return "You";
-  return names[id] ?? `User ${id.slice(-6)}`;
+  return name ?? "Unknown user";
 }
 
-function describe(entry: AuditEntry, names: Record<string, string>, me: string): string {
-  const actor = who(entry.actorId, names, me);
+function describe(entry: AuditEntry, me: string): string {
+  const actor = who(entry.actorId, entry.actorName, me);
   const action = ACTIONS[entry.action] ?? entry.action;
   const target =
     entry.targetType === "user" && entry.targetId !== null && entry.targetId !== entry.actorId
-      ? ` (${who(entry.targetId, names, me)})`
+      ? ` (${who(entry.targetId, entry.targetName, me)})`
       : "";
   const change =
     typeof entry.metadata["from"] === "string" && typeof entry.metadata["to"] === "string"
@@ -50,15 +53,7 @@ type State =
   | { status: "error"; message: string }
   | { status: "ready"; entries: AuditEntry[]; nextCursor: string | null; loadingMore: boolean };
 
-export function AuditLog({
-  url,
-  names,
-  currentUserId,
-}: {
-  url: string;
-  names: Record<string, string>;
-  currentUserId: string;
-}) {
+export function AuditLog({ url, currentUserId }: { url: string; currentUserId: string }) {
   const [state, setState] = useState<State>({ status: "loading" });
 
   const load = useCallback(
@@ -121,7 +116,7 @@ export function AuditLog({
             key={entry.id}
             className="flex flex-col gap-0.5 py-3 sm:flex-row sm:justify-between sm:gap-4"
           >
-            <span>{describe(entry, names, currentUserId)}</span>
+            <span>{describe(entry, currentUserId)}</span>
             <time dateTime={entry.createdAt} className="shrink-0 text-sm text-ink-muted">
               {dateFormat.format(new Date(entry.createdAt))}
             </time>
