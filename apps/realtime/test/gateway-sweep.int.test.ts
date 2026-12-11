@@ -18,7 +18,8 @@ import {
  *
  * The statements are counted on the function the gateway's sweep calls
  * (`revalidate`), run here against the real database through a pool whose
- * `query` is wrapped. The duration is recorded both here and from a real
+ * clients' `query` is wrapped, and the pool must never have opened more than
+ * one connection for it. The duration is recorded both here and from a real
  * gateway process sweeping a connection that holds 500 subscriptions.
  */
 
@@ -47,13 +48,25 @@ beforeAll(async () => {
     applicationName: "test-sweep-count",
     max: 5,
   });
-  const query = counted.query.bind(counted) as (...args: unknown[]) => unknown;
-  // Every statement Drizzle sends goes through `pool.query`.
-  (counted as unknown as { query: (...args: unknown[]) => unknown }).query = (...args) => {
-    const first = args[0];
-    statements.push(typeof first === "string" ? first : (first as { text: string }).text);
-    return query(...args);
+  // `revalidate` checks one client out of the pool and runs every statement
+  // on it; each client's `query` is wrapped the first time it is handed out.
+  type Query = (...args: unknown[]) => unknown;
+  type Client = { query: Query };
+  const wrapped = new WeakSet<Client>();
+  const record = (client: Client): Client => {
+    if (wrapped.has(client)) return client;
+    wrapped.add(client);
+    const query = client.query.bind(client);
+    client.query = (...args) => {
+      const first = args[0];
+      statements.push(typeof first === "string" ? first : (first as { text: string }).text);
+      return query(...args);
+    };
+    return client;
   };
+  const connect = counted.connect.bind(counted) as unknown as () => Promise<Client>;
+  (counted as unknown as { connect: () => Promise<Client> }).connect = async () =>
+    record(await connect());
 }, 300_000);
 
 afterAll(async () => {
@@ -102,6 +115,8 @@ describe("criterion 18: revalidation sweep cost", () => {
       conversationIds: [],
     });
     expect(statements).toHaveLength(1);
+    // Every sweep so far ran on one connection: the pool never opened a second.
+    expect(counted.totalCount).toBe(1);
   });
 
   it("criterion 18: every decision in a sweep is the policy's, for topics that pass and topics that do not", async () => {
@@ -141,6 +156,7 @@ describe("criterion 18: revalidation sweep cost", () => {
     console.log(`SWEEP_COST_MS ${JSON.stringify({ rounds: 30, bySubscriptions: summary })}`);
     // Generous: this is a record, and a guard against an accidental N+1.
     expect(summary["500"]?.p95).toBeLessThan(500);
+    expect(counted.totalCount).toBe(1);
   });
 });
 

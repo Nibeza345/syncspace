@@ -419,6 +419,26 @@ Findings and known limits, for M3c and MR:
   detection and resync are specified but not exercised end to end (M3c).
 - `pnpm audit` still reports the moderate esbuild advisory noted in M3a.
 
+## M3c Part 1 — M3b review follow-ups (2026-12-11)
+
+| # | Follow-up | Result | Where |
+|---|---|---|---|
+| 3 | The sweep's three statements run on one connection | `revalidate` checks one connection out of the pool (`withConnection`) and runs the session, workspace and conversation statements on it in turn; under `Promise.all` one sweep held three pool connections. The test wraps every pooled client and asserts three statements and that the pool never opened a second connection | `apps/realtime/src/sweeps/revalidate.ts`, `packages/db/src/client.ts`, `gateway-sweep.int.test.ts`, REALTIME_PROTOCOL §9 |
+
+Sweep cost re-measured on the development machine after the change (30
+rounds each, read functions only, sequential on one connection):
+
+| Subscriptions | Statements | p50 | p95 | max |
+|---|---|---|---|---|
+| 1 | 3 | 5.2 ms | 10.5 ms | 10.8 ms |
+| 50 | 3 | 5.1 ms | 12.7 ms | 18.2 ms |
+| 500 | 3 | 17.6 ms | 27.0 ms | 30.9 ms |
+
+A real gateway sweeping one connection with 501 subscriptions reported
+21 ms for its last sweep (maximum 21 ms). Sequential execution costs about
+1 ms more at the median for 500 subscriptions than the concurrent version
+measured in M3b (16.3 ms), and holds one connection instead of three.
+
 ## Decisions
 
 All fourteen default architecture decisions were confirmed and recorded as

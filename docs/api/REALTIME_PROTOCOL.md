@@ -418,6 +418,8 @@ subscribed workspace (the caller's workspace and organization roles); one
 set-based statement over every subscribed conversation (its workspace, kind,
 visibility, the caller's role and membership, and `last_sequence`). A
 statement is skipped when the connection holds no topic of its kind. The
+statements run one after another on a single pool connection (since M3c;
+run concurrently, as in M3b, one sweep held three connections). The
 decisions are made by `@syncspace/authz` from those rows. If PostgreSQL
 cannot be reached nothing is decided and the next run retries.
 

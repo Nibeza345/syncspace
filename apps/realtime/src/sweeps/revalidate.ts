@@ -4,7 +4,7 @@ import {
   type ConversationSubscriptionCheck,
   type WorkspaceSubscriptionCheck,
 } from "@syncspace/authz";
-import { type Executor, getSessionState } from "@syncspace/db";
+import { type Database, getSessionState, withConnection } from "@syncspace/db";
 
 /**
  * The revalidation query set (REALTIME_PROTOCOL §9, ROADMAP M3 criterion
@@ -20,6 +20,11 @@ import { type Executor, getSessionState } from "@syncspace/db";
  *
  * Statements 2 and 3 are skipped when the connection holds no topic of that
  * kind. The decisions are made by `@syncspace/authz`.
+ *
+ * The statements run one after another on ONE pool connection. Run
+ * concurrently they would hold three connections per sweep, and a burst of
+ * sweeps (after a Redis reconnect every connection is swept at once) could
+ * drain the pool.
  */
 
 export interface RevalidationInput {
@@ -37,18 +42,20 @@ export interface RevalidationResult {
 }
 
 export async function revalidate(
-  db: Executor,
+  db: Database,
   input: RevalidationInput,
 ): Promise<RevalidationResult> {
   const actor = { userId: input.userId };
-  const [session, workspaces, conversations] = await Promise.all([
-    getSessionState(db, input.sessionId),
-    input.workspaceIds.length === 0
-      ? new Map<string, WorkspaceSubscriptionCheck>()
-      : checkWorkspaceSubscriptions(db, actor, input.workspaceIds),
-    input.conversationIds.length === 0
-      ? new Map<string, ConversationSubscriptionCheck>()
-      : checkConversationSubscriptions(db, actor, input.conversationIds),
-  ]);
-  return { session, workspaces, conversations };
+  return withConnection(db, async (connection) => {
+    const session = await getSessionState(connection, input.sessionId);
+    const workspaces =
+      input.workspaceIds.length === 0
+        ? new Map<string, WorkspaceSubscriptionCheck>()
+        : await checkWorkspaceSubscriptions(connection, actor, input.workspaceIds);
+    const conversations =
+      input.conversationIds.length === 0
+        ? new Map<string, ConversationSubscriptionCheck>()
+        : await checkConversationSubscriptions(connection, actor, input.conversationIds);
+    return { session, workspaces, conversations };
+  });
 }

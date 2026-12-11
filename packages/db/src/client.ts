@@ -39,6 +39,26 @@ export function createDatabase(pool: Pool): Database {
   return drizzle(pool, { schema });
 }
 
+/**
+ * Runs `task` with a database bound to ONE connection checked out of the
+ * pool behind `db`, and releases it afterwards. Use it for a group of reads
+ * that would otherwise each take their own pool connection (for example
+ * under `Promise.all`): the statements run one after another on that single
+ * connection. No transaction is opened.
+ */
+export async function withConnection<T>(
+  db: Database,
+  task: (connection: Database) => Promise<T>,
+): Promise<T> {
+  const pool = (db as Database & { $client: Pool }).$client;
+  const client = await pool.connect();
+  try {
+    return await task(drizzle(client, { schema }));
+  } finally {
+    client.release();
+  }
+}
+
 /** Health probe: true when a trivial query succeeds. Never throws. */
 export async function pingDatabase(pool: Pool): Promise<boolean> {
   try {
