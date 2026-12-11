@@ -1,13 +1,13 @@
 # SyncSpace — Project Status
 
-_Last updated: 2026-12-08 (M2a implemented; closes with green CI on `main`)_
+_Last updated: 2026-12-11 (M2 complete: M2a and M2b; M3 is next)_
 
 ## Current phase
 
-**M2a — M1b follow-ups, tenancy, authorization, audit, workspace shell:
-implemented.** Part 1 (the M1b review follow-ups) and Part 2 (tenancy and
-authorization) are done; M2a closes when CI is green on `main` for the
-final commit. Next: M2b (invitations).
+**M2 — tenancy and authorization: complete.** M2a (tenancy, policy,
+audit, workspace shell; CI green, run 48074915797) and M2b (invitations and
+the join flow) are done; every ROADMAP M2 criterion has a named passing test.
+Next: **M3 — messaging and realtime delivery**.
 
 M1 was accepted on 2026-12-08 with CI run 48064787438 green on every job for
 `157be3c`. The first run on `dfc2a2f` had failed one E2E test (a race in
@@ -30,6 +30,7 @@ M1 is delivered in two parts:
 |---|---|---|
 | Phase 0 — Planning | 2026-12-07 | PRD, architecture, 14 ADRs, schema, REST API, realtime protocol, threat model, permission matrix and roadmap written and cross-checked |
 | M1a — Toolchain, scaffold, database, CI | 2026-12-07 | pnpm workspace with nine packages and three processes; TypeScript pinned to 6.0.3; baseline migration with owner and DML-only app roles; pg-boss schema installed by the migration step; health endpoints; Compose stack; three non-root container images; CI |
+| M2 — Tenancy and authorization (M2a, M2b) | 2026-12-11 | Organizations, workspaces, members and roles; the policy matrix (218 cases); audited changes under row locks; invitation links with hashed credentials, the join flow for signed-in and signed-out visitors, and the first scheduled job (`invitations.purge`) |
 | M1b — Identity, HTTP layer, design system | 2026-12-07 | Better Auth 1.7.29 behind a front door at `/api/auth`; `GET`/`PATCH /api/v1/me`; custom Node server owning client IP, request ID, nonce CSP and security headers; Origin check; Redis rate limiter with memory fallback; scrubbed logs; design tokens, light and dark themes, 19 core components, sign-up, sign-in, account settings and app shell screens |
 
 ## Milestone tracker
@@ -38,8 +39,8 @@ M1 is delivered in two parts:
 |---|---|---|
 | M1a Toolchain, scaffold, database, CI | Done | See "M1a results" below |
 | M1b Identity, HTTP layer, design system | Done | See "M1b results"; CI green on `main` (run 48064787438) |
-| M2a Follow-ups, tenancy, authorization, audit, workspace shell | Done locally | See "M2a Part 1" and "M2a Part 2"; closes with green CI on `main` |
-| M2b Invitations | Not started | |
+| M2a Follow-ups, tenancy, authorization, audit, workspace shell | Done | CI green on `main` (run 48074915797) |
+| M2b Invitations and the join flow | Done | See "M2b results"; M2 complete |
 | M3 Messaging and realtime delivery | Not started | |
 | M4 Collaborative documents | Not started | |
 | M5 Presence, typing and notifications | Not started | |
@@ -178,6 +179,61 @@ Known limits of M2a:
 - The audit view names people from the current member list; IDs of former
   members are shown shortened.
 
+## M2b results (2026-12-11)
+
+| Topic | Result |
+|---|---|
+| Follow-ups | The audit log names actors and targets from `users` (former members keep their name; "Deleted user" after erasure); ARCHITECTURE §6 lists `/o/{organizationId}/settings` |
+| Database | Migration `0003_invitations`: `invitations` and `invitation_channels` (SCHEMA §4.9–§4.10) and `workspace_members.invitation_id`; every constraint asserted in `tenancy-schema.int.test.ts` |
+| Credentials | 32 CSPRNG bytes, base64url; only SHA-256 stored; shown once; never in a URL, log, audit row, error or other response; every invalid credential the same 410 |
+| Endpoints | API §4.4: create, list, revoke (`admin`/`read`), preview and accept (`invite`, per user and per IP) |
+| UI | "Invite people" dialog (link shown once, copy), Invitations tab with revoke, `/invite` page for signed-in and signed-out visitors; four new screenshots |
+| Purge job | `invitations.purge`, daily 03:17 UTC through a pg-boss schedule registered by the worker |
+
+**The accept transaction**, in order (`packages/core/src/tenancy/invitations.ts`):
+
+1. `BEGIN`.
+2. `SELECT` the usable invitation by `token_hash`, joined to its live
+   workspace and organization (no row → `410`).
+3. `SELECT … FROM workspaces WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`
+   (no row → `410`). Concurrent accepts for one workspace queue here.
+4. `SELECT role FROM workspace_members` for the caller (a row →
+   `409 ALREADY_MEMBER`, no use consumed).
+5. `SELECT count(*) FROM workspace_members` (500 or more →
+   `409 LIMIT_REACHED`, no use consumed).
+6. `UPDATE invitations SET use_count = use_count + 1 WHERE token_hash = $1 AND
+   revoked_at IS NULL AND expires_at > now() AND use_count < max_uses
+   RETURNING …` (no row → `410`).
+7. `INSERT INTO organization_members … ON CONFLICT DO NOTHING` (role
+   `member`).
+8. `INSERT INTO workspace_members` with `invited_by` and `invitation_id`.
+9. Two `INSERT INTO audit_log`: `invitation.accepted` and
+   `workspace.member.joined`.
+10. `COMMIT`. Any refusal raises and rolls back, so steps 4–6 never leave a
+    consumed use behind.
+
+**pg-boss under the DML-only role (the M1a item): settled.** As
+`syncspace_app`, pg-boss 12.41.0 registers schedules, runs its maintenance
+(`supervise()`) and processes queued jobs without errors
+(`invitations-purge.int.test.ts`). One maintenance step does need more:
+index rebuilds (`REINDEX INDEX CONCURRENTLY`, on by default) require index
+ownership, so the application client sets `reindex: false`; rebuilding
+bloated job indexes is an owner task (`getReindexCommands()`). Measured for
+one test run, not for days; MR re-checks a long-running worker.
+
+Deviations from the Phase 0 documents, all recorded where they apply:
+
+| Deviation | Reason | Recorded in |
+|---|---|---|
+| `invitation_channels` has no foreign key to `conversations` yet | The table arrives in M3; the table exists and stays empty | SCHEMA §4.10 |
+| Guest invitations are refused (`422`) and `channelIds` is not accepted | Guests need channels (M3) | API §4.4 |
+| Joining does not add the default channel | Channels arrive in M3 | API §4.4 |
+| Extra check `invitations_token_hash_length` (32 bytes) | Only a SHA-256 can be stored | SCHEMA §4.9 |
+| ARCHITECTURE §4.3 named the job `invitations.prune` | Renamed to `invitations.purge`, as briefed and implemented | ARCHITECTURE §4.3 |
+| Log redaction covers any field named like `invitation`, so `invitationId` is not logged | Matching is by substring; erring on the side of not logging | `packages/observability/src/redact.ts` |
+| The Invitations "tab" is a second page with tab-styled links | Back button and links work per page | DESIGN_SYSTEM §7 |
+| Workspace sidebar links do not prefetch | Each prefetch is a full dynamic render; under E2E load it multiplied server work several times | DESIGN_SYSTEM §6 |
+
 ## Decisions
 
 All fourteen default architecture decisions were confirmed and recorded as
@@ -223,7 +279,7 @@ Each has an owner (the developer) and a milestone; none blocks starting M1.
 
 | Item | Why open | Milestone | Fallback |
 |---|---|---|---|
-| pg-boss keeps working for days under the DML-only role (supervision, schedules, archival) | Verified in M1a only for start, enqueue and process | M3 | Grant the app role the `pgboss` schema only |
+| pg-boss keeps working for days under the DML-only role | Settled for schedules, maintenance and processing in M2b (index rebuilds off); not yet observed over days | MR | Owner runs `getReindexCommands()` output; grant more only with evidence |
 | The `audit_log` migration revokes `UPDATE` and `DELETE` from `syncspace_app` | Default privileges from the baseline grant both on every new table | M2 | None: required |
 | `typescript-eslint` supports TypeScript 7 | Blocks the move from 6.0.3 | Check at each dependency update | Stay on 6.0.x |
 | Hocuspocus 4 attaches to a shared HTTP server; provider fetches a fresh ticket per reconnect | Library integration details | M4, first task | Second port in the same process |
@@ -267,14 +323,15 @@ None blocks M1 – M5.
 
 ## Next task
 
-**M2b — invitations** (after CI is green on `main` for M2a): the
-`invitations` and `invitation_channels` tables (and
-`workspace_members.invitation_id`), API §4.4, the credential-in-fragment
-acceptance flow with sign-up hand-off, ROADMAP M2 criteria 1, 5, 6 and 8 and
-the invitation parts of 9.
+**M3 — messaging and realtime delivery**: channels and DMs
+(`conversations`, `conversation_members`, `messages`, `message_mentions`),
+the realtime gateway with tickets and the event envelope, the default
+channel, guest invitations with channel grants (`invitation_channels` and its
+`conversations` key), and the `session.revoked` and membership events
+deferred from M1b and M2.
 
-Read first: `CLAUDE.md`, ROADMAP M2, API §4.4, SCHEMA §4.8–§4.10,
-THREAT_MODEL §5.3, PERMISSIONS §4.1 and §5.
+Read first: `CLAUDE.md`, ROADMAP M3, ADR 0007–0009, REALTIME_PROTOCOL,
+SCHEMA §4.10–§4.15, API §4.5–§4.6 and §4.9, PERMISSIONS §4.2.
 
 Before starting: `docker compose -f infra/docker/compose.yaml up -d --wait`
 and `pnpm db:migrate`.

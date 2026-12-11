@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Approved design for MVP (M1–M5, MR) |
-| Version | 1.4 (2026-12-08) — M2a: tenancy routes; container smoke test; type-stripping rules (§15.5) |
+| Version | 1.5 (2026-12-11) — M2b: invitations, the purge job, pg-boss under the DML-only role |
 | Related | [PRD](../product/PRD.md) · [ADR index](../adr/README.md) · [Schema](../database/SCHEMA.md) · [API](../api/API.md) · [Realtime protocol](../api/REALTIME_PROTOCOL.md) · [Threat model](../security/THREAT_MODEL.md) |
 
 ## 1. Summary
@@ -138,9 +138,18 @@ Consumes pg-boss queues and schedules. Jobs are idempotent and carry only IDs.
 | `snapshots.prune` | Daily | Applies snapshot retention |
 | `purge.soft_deleted` | Daily | Hard-deletes organizations, workspaces, conversations and documents soft-deleted more than 30 days ago |
 | `sessions.cleanup` | Daily | Deletes expired `sessions` and `verifications` |
-| `invitations.prune` | Daily | Deletes invitations 90 days after expiry or revocation |
+| `invitations.purge` | Daily, 03:17 UTC (**implemented, M2b**) | Deletes invitations more than 90 days past expiry or revocation |
 | `notifications.prune` | Daily | Deletes read notifications older than 90 days |
 | `audit.prune` | Daily | Deletes audit entries older than 365 days (runs as `syncspace_owner`) |
+
+Queues are created by the migration step (`@syncspace/jobs` `QUEUES`); the
+worker registers the schedules (`SCHEDULES`, an upsert) on every start and
+runs as `syncspace_app`. Verified in M2b (`invitations-purge.int.test.ts`):
+under that DML-only role pg-boss registers schedules, runs its maintenance
+(`supervise()`) and processes jobs without errors. Its index rebuilds
+(`REINDEX INDEX CONCURRENTLY`) need index ownership, so the application
+client sets `reindex: false`; rebuilding bloated job indexes is an owner
+task (`getReindexCommands()` lists the statements).
 
 ## 5. Modules and boundaries
 
@@ -238,7 +247,7 @@ syncspace/
 ├── apps/
 │   ├── web/                  Next.js 16 app
 │   │   ├── src/app/          routes: (auth), (app)/(account)/{home,onboarding,settings,o/[organizationId]}, (app)/w/[workspaceId]/..., (dev)/showcase, api/v1/..., api/auth/[...all]
-│   │   │                     URLs: /w/{workspaceId}/…, /o/{organizationId}/settings (organization owners), /onboarding, /home, /settings/account
+│   │   │                     URLs: /w/{workspaceId}/… (…/members, …/invitations), /o/{organizationId}/settings (organization owners), /invite, /onboarding, /home, /settings/account
 │   │   ├── src/components/   design system components (ui/), client providers
 │   │   ├── src/styles/       design tokens (tokens.css; the only file with colour values)
 │   │   ├── src/features/     UI by feature: auth, account, shell, tenancy (onboarding, workspace shell, members, settings, audit), showcase; later messaging, documents, notifications

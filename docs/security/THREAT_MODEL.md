@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR); reviewed again in milestone MR |
-| Version | 1.1 (2026-12-07) — M1b: R-2 evidence, client IP, log guard |
+| Version | 1.2 (2026-12-11) — M2b: invitation controls implemented (§5.3), R-3 re-checked |
 | Method | STRIDE per component, plus focused analysis of ten named threats |
 | Related | [Permissions](PERMISSIONS.md) · [Architecture](../architecture/ARCHITECTURE.md) · [API](../api/API.md) · [Realtime protocol](../api/REALTIME_PROTOCOL.md) · [PRD](../product/PRD.md) |
 
@@ -219,6 +219,30 @@ creation, acceptance and revocation are audited with the invitation ID
 members to. Residual risk R-3: a link is a bearer credential; whoever receives
 it within its validity can join.
 
+*Implemented in M2b* (evidence in parentheses):
+
+- The credential is 32 bytes from `crypto.randomBytes`, base64url; only
+  `SHA-256(bytes)` is stored, and a `CHECK` allows only 32-byte hashes
+  (`invitations.int.test.ts`, `tenancy-schema.int.test.ts`). It appears in
+  exactly one response, the create response; never in list, preview or
+  accept responses, audit rows or error messages (`invitations-api.spec.ts`).
+- The `/invite` page moves the fragment to `sessionStorage` and removes it
+  from the address bar before first paint; no request URL during the join
+  flow contains it (browser network log), the server log of the whole J2 run
+  does not contain it, and a scan of every text, JSON and binary column finds
+  it nowhere (`invitations-ui.spec.ts`). `sessionStorage` is cleared after
+  joining, after an invalid response and on sign-out. Log redaction also
+  covers any field named like `invitation` or `credential`.
+- Unknown, malformed, expired, revoked, exhausted and deleted-workspace
+  credentials give byte-identical `410` bodies apart from the request ID
+  (`invitations-api.spec.ts`).
+- Accept locks the workspace row and consumes a use with the single
+  conditional `UPDATE`; twenty concurrent accepts of a five-use link make
+  exactly five members (`invitations.int.test.ts`). Preview and accept are
+  limited by the `invite` class per user and per IP (10 a minute).
+- Guest invitations are refused until channels exist (M3), so the guest
+  channel-grant control is not yet exercised.
+
 ### 5.4 WebSocket subscription to unauthorised channels
 
 *Scenarios*: subscribing to a private channel's topic by ID; subscribing to a
@@ -405,7 +429,7 @@ Auth and never stored or logged in clear (M-08).
 |---|---|---|
 | R-1 | Content delivered before revocation stays on the former member's screen or in their memory | Inherent to any system that shows data. The client store is cleared on revocation to limit casual access. |
 | R-2 | Session credentials are stored unhashed in `sessions.token`; a leak of the database together with the auth secret allows impersonation until expiry | Re-accepted in M1b with evidence: Better Auth 1.7.29 offers no hashed session storage (its only plain-or-hashed option is `verification.storeIdentifier`, `@better-auth/core/dist/types/init-options.d.mts`), and the cookie is HMAC-signed with `AUTH_SECRET`, so the database alone is not enough (E2E-tested). Mitigated further by restricted database access, encrypted backups and 7-day expiry. Re-check at every Better Auth upgrade. Owner: developer. |
-| R-3 | Invitation links are bearer credentials | Default of one use and 7 days; revocation; audit. Email-bound invitations arrive with email delivery (M10). |
+| R-3 | Invitation links are bearer credentials | Accepted. Default of one use and 7 days (at most 100 uses and 30 days); revocation that keeps members who joined; every create, accept and revoke audited with the invitation ID; the link is shown once. Re-checked in M2b with the controls of §5.3 implemented. Email-bound invitations arrive with email delivery (M10). |
 | R-4 | Without email verification, a user can sign up with an address they do not own, and sign-up reveals whether an address is registered | Accepted with rate limiting until M10. Membership still requires an invitation, so an unverified account gains nothing by itself. |
 | R-5 | No per-edit attribution inside documents | Snapshots give recovery but not blame. Revisit with document history improvements after the MVP. |
 | R-6 | Worst-case revocation delay of 60 s when a control event is lost | Bounded and measured; the interval can be lowered at the cost of database load. |

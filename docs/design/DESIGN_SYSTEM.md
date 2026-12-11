@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Foundation (M1b) |
-| Version | 1.1 (2026-12-08) — M2a: workspace shell, tenancy screens, icon button |
+| Version | 1.2 (2026-12-11) — M2b: invitation screens; sidebar links do not prefetch |
 | Related | [ADR 0015](../adr/0015-radix-ui-primitives.md) · [Architecture](../architecture/ARCHITECTURE.md) · [Roadmap M1](../ROADMAP.md) |
 | Code | `apps/web/src/styles/tokens.css`, `apps/web/src/app/globals.css`, `apps/web/src/components/ui/` |
 | Showcase | `/showcase` (development and test only; `404` when `APP_ENV=production`) |
@@ -195,6 +195,9 @@ they import only React, Radix UI, Next.js and `@syncspace/contracts`
 - Controls appear only where the policy allows them: the API returns
   `permissions` and per-member `actions` (API.md §2), and the interface
   never compares roles (lint rule `syncspace/no-role-comparison`).
+- Sidebar links do not prefetch (`prefetch={false}`): every page is rendered
+  per request and never cached, so a prefetch is a full server render the
+  user may never open.
 - Role badges are neutral: the signal colour is for live state only, and
   nothing in M2a is live.
 
@@ -208,8 +211,11 @@ they import only React, Radix UI, Next.js and `@syncspace/contracts`
 | `/onboarding` | Organization name, address (slug) with live availability feedback (debounced, announced in a polite live region), first workspace name; lands in the new workspace | Checking, available, taken or reserved; field errors |
 | `/w/{id}` | Workspace overview: empty states for channels and documents, link to members | — |
 | `/w/{id}/members` | Members with role badges; "Change role…" (dialog listing the roles the policy offers) and "Remove…" (confirmation) per member where allowed; "Leave workspace" | Loading skeletons, error with retry, toasts, "Load more" |
+| `/w/{id}/members` → Invite people | Dialog: expiry (1, 7 or 30 days) and maximum uses; on success the link, shown once, with "Copy link" and a note that it will not be shown again | Field errors, toast on copy; focus returns to the button |
+| `/w/{id}/invitations` | Tabs "Members" and "Invitations" (owners and admins); invitations with status (Active, Expired, Revoked, Used up), uses, expiry and creator; revoke after confirmation | Loading, empty, error with retry, "Load more" |
+| `/invite` | Takes the credential from the fragment into `sessionStorage` and strips it from the address bar. Signed out: sign-in and sign-up, which return here (`?next=/invite`). Signed in: the preview and "Join workspace"; already a member: a link to the workspace; invalid: one neutral message | Loading, invalid, already a member, error with retry |
 | `/w/{id}/settings` | Owners: rename (name, address) and delete with typed confirmation; others see why they cannot | Field errors, toasts |
-| `/w/{id}/audit` | Owners and admins: the audit log, newest first, people named from the member list | Loading, empty, "Load older entries" |
+| `/w/{id}/audit` | Owners and admins: the audit log, newest first, people named from `users` (former members keep their names) | Loading, empty, "Load older entries" |
 | `/o/{id}/settings` | Organization owners: rename and delete, members (role and removal), workspaces (open, claim ownership of one not joined, create), organization audit log. Members see the workspaces they belong to | Loading, toasts, confirmations |
 | `/settings/account` | Profile (name; email read-only), change password, sessions with sign-out per session and "Sign out all other sessions" | Loading skeletons, error with retry, success toasts, a confirmation dialog before signing a session out |
 
@@ -220,7 +226,8 @@ same as an unknown ID.
 ## 8. Screenshots
 
 Refreshed with `pnpm --filter @syncspace/web screenshots` (needs a build and
-the Compose services), which writes ten images:
+the Compose services), which writes fourteen images (the link in the dialog image belongs to a
+throwaway test database that is dropped after the run):
 
 | Screen | Light | Dark |
 |---|---|---|
@@ -229,6 +236,8 @@ the Compose services), which writes ten images:
 | Account settings | [account-light.png](screenshots/account-light.png) | [account-dark.png](screenshots/account-dark.png) |
 | Workspace shell | [workspace-shell-light.png](screenshots/workspace-shell-light.png) | [workspace-shell-dark.png](screenshots/workspace-shell-dark.png) |
 | Members | [members-light.png](screenshots/members-light.png) | [members-dark.png](screenshots/members-dark.png) |
+| Invite dialog with a link | [invite-dialog-light.png](screenshots/invite-dialog-light.png) | [invite-dialog-dark.png](screenshots/invite-dialog-dark.png) |
+| Invitation preview | [invite-preview-light.png](screenshots/invite-preview-light.png) | [invite-preview-dark.png](screenshots/invite-preview-dark.png) |
 
 ## 9. Verification
 
@@ -239,5 +248,6 @@ the Compose services), which writes ten images:
 | System preference, persistent override, no flash (criterion 14) | `ui.spec.ts` › "follows the system preference until overridden, and the override persists without a flash" |
 | Keyboard operation and visible focus (criterion 15) | `ui.spec.ts` › "every showcase control is reachable, shows a focus ring and works from the keyboard", "sign up, open the account menu and sign out without a pointer" |
 | axe, zero serious or critical violations, both themes (criterion 15) | `ui.spec.ts` › "sign-in, sign-up, account and showcase have no serious violations (light)" and "(dark)", including an open dialog and menu and `/home` |
+| Invitation screens (M2b): axe in both themes, keyboard, 360 px | `invitations-ui.spec.ts` › "invite page signed out, preview, dialog with a link and the tab (light)" and "(dark)", "the invite dialog works from the keyboard", "works from 360 px" |
 | Tenancy screens: axe in both themes, keyboard-only onboarding and switching, 360 px drawer (M2a) | `tenancy-ui.spec.ts` › "onboarding, shell, members, settings, audit and organization settings: no serious violations (light)" and "(dark)" (with the role dialog and the switcher open), "sign up, create an organization, land in the shell and switch workspaces, keyboard only", "works from 360 px: the sidebar becomes a drawer" |
 | 360 px | `ui.spec.ts` › "works from 360 px wide without horizontal scrolling" |
