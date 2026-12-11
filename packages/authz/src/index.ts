@@ -34,6 +34,13 @@ export {
   type WorkspaceResource,
 } from "./facts.js";
 
+export {
+  checkConversationSubscriptions,
+  checkWorkspaceSubscriptions,
+  type ConversationSubscriptionCheck,
+  type WorkspaceSubscriptionCheck,
+} from "./subscriptions.js";
+
 /** The authenticated caller. Authentication alone grants nothing. */
 export interface Actor {
   userId: string;

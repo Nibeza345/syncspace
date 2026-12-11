@@ -26,6 +26,7 @@ export const SELF_SERVICE_PERMISSIONS = [
   "org.create",
   "invitation.preview",
   "invitation.accept",
+  "realtime.connect",
 ] as const;
 
 export type SelfServicePermission = (typeof SELF_SERVICE_PERMISSIONS)[number];

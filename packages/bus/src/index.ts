@@ -109,3 +109,5 @@ export async function closeRedisClient(client: RedisClient, timeoutMs = 2000): P
 }
 
 export * from "./rate-limit.js";
+export * from "./subscriber.js";
+export * from "./tickets.js";

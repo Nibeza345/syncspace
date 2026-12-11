@@ -2,7 +2,7 @@
   "name": "@syncspace/bus",
   "version": "0.0.0",
   "private": true,
-  "description": "Redis client factory",
+  "description": "Redis client factory, rate limiter, realtime tickets and channel subscriber",
   "type": "module",
   "exports": {
     ".": {

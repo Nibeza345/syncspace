@@ -53,6 +53,11 @@ export interface HealthServerOptions {
   /** When it returns true, readiness reports unavailable (used while draining). */
   isShuttingDown?: () => boolean;
   checkTimeoutMs?: number;
+  /**
+   * Extra `GET` paths on this private port, each answering 200 with the
+   * returned JSON (for example `/metrics`). Never put secrets in them.
+   */
+  routes?: Record<string, () => unknown>;
 }
 
 /** Minimal HTTP server exposing `/healthz` (liveness) and `/readyz` (readiness). */
@@ -76,6 +81,12 @@ export function createHealthServer(options: HealthServerOptions): Server {
         (result) => send(res, result.status === "ok" ? 200 : 503, result),
         () => send(res, 503, { status: "unavailable", checks: {} }),
       );
+      return;
+    }
+    const routes = options.routes ?? {};
+    const route = path !== undefined && Object.hasOwn(routes, path) ? routes[path] : undefined;
+    if (route !== undefined) {
+      send(res, 200, route());
       return;
     }
     send(res, 404, { status: "not_found" });

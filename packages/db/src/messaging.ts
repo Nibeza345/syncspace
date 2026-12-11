@@ -15,10 +15,11 @@ import type { WorkspaceRole } from "./tenancy.js";
  * Messaging repository (SCHEMA.md §4.10–§4.14). The only place that queries
  * these tables. Rules, as for tenancy:
  *
- * - every query filters by `workspace_id`. The one exception is
+ * - every query filters by `workspace_id`. The one exception here is
  *   `resolveConversationWorkspace`, a primary-key lookup that finds which
  *   workspace a conversation in a `/conversations/{id}` path belongs to;
- *   every later query uses that workspace ID (SCHEMA §1);
+ *   every later query uses that workspace ID (SCHEMA §1). The gateway's
+ *   batched equivalent for topic names is in `realtime.ts`;
  * - soft-deleted conversations, workspaces and organizations are invisible;
  * - functions take an `Executor`, so callers decide the transaction.
  *

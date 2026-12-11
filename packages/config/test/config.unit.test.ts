@@ -11,15 +11,50 @@ const validWeb = {
   ...valid,
   APP_ORIGIN: "http://127.0.0.1:3000",
   AUTH_SECRET: "fake-test-secret-0123456789-abcdefghij",
+  REALTIME_URL: "wss://rt.example.test/ws",
 };
+
+const validRealtime = { ...valid, APP_ORIGIN: "http://127.0.0.1:3000" };
 
 describe("environment parsing", () => {
   it("accepts a valid environment and applies non-secret defaults", () => {
-    const env = parseEnv(realtimeEnvSchema, valid);
+    const env = parseEnv(realtimeEnvSchema, validRealtime);
     expect(env.NODE_ENV).toBe("development");
     expect(env.LOG_LEVEL).toBe("info");
     expect(env.REALTIME_PORT).toBe(4001);
+    expect(env.REALTIME_PUBLIC_PORT).toBe(4000);
     expect(env.BIND_HOST).toBe("127.0.0.1");
+    expect(env.TRUST_PROXY).toBe(false);
+  });
+
+  it("the gateway needs the app origin, and its timings can only be lowered", () => {
+    expect(() => parseEnv(realtimeEnvSchema, valid)).toThrow(/APP_ORIGIN: is required/);
+    const env = parseEnv(realtimeEnvSchema, validRealtime);
+    expect(env.REALTIME_SWEEP_INTERVAL_MS).toBe(60_000);
+    expect(env.REALTIME_IDLE_TIMEOUT_MS).toBe(60_000);
+    expect(env.REALTIME_PING_INTERVAL_MS).toBe(30_000);
+    expect(env.REALTIME_DRAIN_WAIT_MS).toBe(10_000);
+    expect(
+      parseEnv(realtimeEnvSchema, { ...validRealtime, REALTIME_SWEEP_INTERVAL_MS: "1000" })
+        .REALTIME_SWEEP_INTERVAL_MS,
+    ).toBe(1000);
+    expect(() =>
+      parseEnv(realtimeEnvSchema, { ...validRealtime, REALTIME_SWEEP_INTERVAL_MS: "120000" }),
+    ).toThrow(/REALTIME_SWEEP_INTERVAL_MS/);
+  });
+
+  it("the realtime URL is required in production and defaults to the local gateway elsewhere", () => {
+    const { REALTIME_URL: _omit, ...withoutUrl } = validWeb;
+    expect(() => parseEnv(webEnvSchema, withoutUrl)).toThrow(/REALTIME_URL: is required/);
+    expect(parseEnv(webEnvSchema, { ...withoutUrl, APP_ENV: "test" }).REALTIME_URL).toBe(
+      "ws://127.0.0.1:4000/ws",
+    );
+    expect(parseEnv(webEnvSchema, validWeb).REALTIME_URL).toBe("wss://rt.example.test/ws");
+    for (const bad of ["https://rt.example.test/ws", "wss://rt.example.test", "rt.example.test"]) {
+      expect(() => parseEnv(webEnvSchema, { ...validWeb, REALTIME_URL: bad })).toThrow(
+        /REALTIME_URL/,
+      );
+    }
   });
 
   it("has no default for connection settings", () => {
@@ -54,10 +89,10 @@ describe("environment parsing", () => {
     expect(() => parseEnv(webEnvSchema, { ...validWeb, REDIS_URL: "http://127.0.0.1" })).toThrow(
       /REDIS_URL/,
     );
-    expect(() => parseEnv(realtimeEnvSchema, { ...valid, REALTIME_PORT: "70000" })).toThrow(
+    expect(() => parseEnv(realtimeEnvSchema, { ...validRealtime, REALTIME_PORT: "70000" })).toThrow(
       /REALTIME_PORT/,
     );
-    expect(() => parseEnv(realtimeEnvSchema, { ...valid, LOG_LEVEL: "chatty" })).toThrow(
+    expect(() => parseEnv(realtimeEnvSchema, { ...validRealtime, LOG_LEVEL: "chatty" })).toThrow(
       /LOG_LEVEL/,
     );
   });

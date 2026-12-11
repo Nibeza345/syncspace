@@ -72,6 +72,11 @@ export const userEventPayloads = {
 
 /** §9 control events on `rt:control`, applied by every realtime instance. */
 export const controlEventPayloads = {
+  "session.revoked": z.object({
+    sessionId: id,
+    /** Told to the client in `session.expired` before close `4003`. */
+    reason: z.enum(["revoked", "password_changed"]),
+  }),
   "workspace.access_revoked": z.object({ workspaceId: id, userId: id }),
   "workspace.revoked_all": z.object({ workspaceId: id }),
   "workspace.role_changed": z.object({ workspaceId: id, userId: id }),
@@ -92,6 +97,8 @@ export const serverEventEnvelopeSchema = z.strictObject({
   v: z.literal(PROTOCOL_VERSION),
   t: z.string().min(1),
   ts: z.iso.datetime(),
+  /** On `ack`, `error` and `pong`: the client frame this answers. */
+  re: z.uuid().optional(),
   topic: z.string().optional(),
   seq: z.number().int().min(1).optional(),
   d: z.record(z.string(), z.unknown()),

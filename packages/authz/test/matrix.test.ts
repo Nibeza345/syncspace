@@ -69,7 +69,14 @@ function org(
 
 // ---- §4.4 self-service ---------------------------------------------------------
 
-for (const permission of ["account.read", "account.update", "session.list", "session.revoke"]) {
+for (const permission of [
+  "account.read",
+  "account.update",
+  "session.list",
+  "session.revoke",
+  // A ticket is issued for the caller's own session only (API §4.9).
+  "realtime.connect",
+]) {
   rows.push(
     {
       permission,
@@ -918,6 +925,7 @@ describe("matrix coverage", () => {
           "org.create",
           "invitation.preview",
           "invitation.accept",
+          "realtime.connect",
         ].includes(permission)
       ) {
         for (const role of [...W_ROLES, "none"])

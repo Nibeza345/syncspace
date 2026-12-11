@@ -138,7 +138,25 @@ export const appOriginSchema = z.string({ error: "is required" }).refine(
   { message: "must be an origin such as https://app.example.com (no path or trailing slash)" },
 );
 
-export const webEnvSchema = baseEnvSchema.extend(dataStoresSchema.shape).extend({
+/**
+ * The public WebSocket URL of the realtime gateway, for example
+ * `wss://rt.example.com/ws`. `web` returns it with every connection ticket.
+ */
+export const realtimeUrlSchema = z.string().refine(
+  (value) => {
+    try {
+      const url = new URL(value);
+      return (url.protocol === "wss:" || url.protocol === "ws:") && url.pathname === "/ws";
+    } catch {
+      return false;
+    }
+  },
+  { message: "must be a WebSocket URL ending in /ws, such as wss://rt.example.com/ws" },
+);
+
+const LOCAL_REALTIME_URL = "ws://127.0.0.1:4000/ws";
+
+const webEnvFields = baseEnvSchema.extend(dataStoresSchema.shape).extend({
   /**
    * Deployment environment of the web app. `production` enables HSTS and
    * hides the development-only design showcase. Separate from NODE_ENV,
@@ -163,12 +181,45 @@ export const webEnvSchema = baseEnvSchema.extend(dataStoresSchema.shape).extend(
   /** Bind address of the web server (Next.js convention; Compose and images set 0.0.0.0). */
   HOSTNAME: z.string().min(1).default("127.0.0.1"),
   SHUTDOWN_TIMEOUT_MS: nodeProcessSchema.shape.SHUTDOWN_TIMEOUT_MS,
+  /**
+   * Where browsers reach the gateway. Required in production; elsewhere it
+   * defaults to the local gateway port.
+   */
+  REALTIME_URL: realtimeUrlSchema.optional(),
 });
+
+export const webEnvSchema = webEnvFields
+  .superRefine((env, context) => {
+    if (env.APP_ENV === "production" && env.REALTIME_URL === undefined) {
+      context.addIssue({ code: "custom", path: ["REALTIME_URL"], message: "is required" });
+    }
+  })
+  .transform((env) => ({ ...env, REALTIME_URL: env.REALTIME_URL ?? LOCAL_REALTIME_URL }));
+
+const tuning = (fallback: number, min: number, max: number) =>
+  z.coerce.number().int().min(min).max(max).default(fallback);
 
 export const realtimeEnvSchema = baseEnvSchema
   .extend(dataStoresSchema.shape)
   .extend(nodeProcessSchema.shape)
-  .extend({ REALTIME_PORT: port(4001) });
+  .extend({
+    /** Private port: `/healthz`, `/readyz`, `/metrics`. Never exposed to the internet. */
+    REALTIME_PORT: port(4001),
+    /** Public port: the WebSocket gateway at `/ws`. */
+    REALTIME_PUBLIC_PORT: port(4000),
+    /** The only `Origin` a WebSocket upgrade is accepted from: the web app's. */
+    APP_ORIGIN: appOriginSchema,
+    /** As for `web`: take the client IP from the trusted proxy's `X-Forwarded-For`. */
+    TRUST_PROXY: booleanFlag,
+    /**
+     * Protocol timings (REALTIME_PROTOCOL §8, §9). The defaults are the
+     * documented values; each can only be lowered. Tests shorten them.
+     */
+    REALTIME_SWEEP_INTERVAL_MS: tuning(60_000, 200, 60_000),
+    REALTIME_IDLE_TIMEOUT_MS: tuning(60_000, 200, 60_000),
+    REALTIME_PING_INTERVAL_MS: tuning(30_000, 100, 30_000),
+    REALTIME_DRAIN_WAIT_MS: tuning(10_000, 0, 10_000),
+  });
 
 export const workerEnvSchema = baseEnvSchema
   .extend(dataStoresSchema.shape)
