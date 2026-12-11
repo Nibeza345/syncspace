@@ -224,8 +224,9 @@ test.describe("delivery of messages sent through the REST API", () => {
 
     // Ten members send at once, each one message after another: ten requests
     // in flight at any moment, interleaved by the conversation's row lock.
-    // (All 200 at once would wait on `web`'s ten pooled connections for
-    // longer than its 2 s limit, which is `web`'s capacity, not the gateway's.)
+    // (All 200 at once would overflow `web`'s admission queue and be answered
+    // 503 with Retry-After, which is `web`'s capacity, not the gateway's; that
+    // burst is tested in messaging-api.spec.ts.)
     const responses = (
       await Promise.all(
         senders.map(async (sender, index) => {

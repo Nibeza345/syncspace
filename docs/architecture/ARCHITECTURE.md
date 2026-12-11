@@ -102,6 +102,9 @@ flowchart TB
 - Issues realtime connection tickets.
 - Publishes domain events and access-control events to Redis after commit.
 - Enforces HTTP rate limits, CSRF origin checks and security headers.
+- Admits `/api/v1` handlers to the database through a bounded in-process
+  queue, so a burst waits briefly or is answered `503` with `Retry-After`
+  and never `500` (§9.1).
 
 It does not hold WebSocket connections and does not run background work.
 
@@ -494,6 +497,46 @@ Known limits and the plan beyond them:
   without code changes to the domain packages if their scaling needs diverge.
 
 NFR-007 is verified in MR with two `web` and two `realtime` instances.
+
+### 9.1 Database admission in `web`
+
+A request that cannot get a database connection must never be a `500`. One
+`web` process therefore budgets its pool explicitly (constants in
+`apps/web/src/lib/server/resources.ts`):
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `DB_POOL_SIZE` | 10 | Connections in the pool |
+| `DB_POOL_WAIT_MS` | 2,000 ms | The longest a query waits for a pooled connection |
+| `API_DB_CONCURRENCY` | 8 | `/api/v1` handlers running at once; the other two connections are left for page renders, `/api/auth` and health checks |
+| `API_DB_QUEUE_SIZE` | 256 | Requests that may wait, in arrival order, for one of those eight slots |
+| `API_DB_QUEUE_WAIT_MS` | 2,000 ms | The longest a request waits in that queue |
+
+`apiRoute` runs everything after the Origin check (session lookup, rate
+limit, handler) inside the queue (`AdmissionQueue`,
+`apps/web/src/lib/server/concurrency.ts`). A request that finds the queue
+full, or waits longer than the limit, is answered `503 UNAVAILABLE` with
+`Retry-After: 1` before it has read the session, spent a rate-limit token
+or touched the database, so repeating it is always safe; a send repeats
+with the same `clientMessageId`. A handler uses one connection at a time
+(`GET /me` reads its two lists in turn for this reason). As a backstop, a
+pool wait that still times out anywhere under `/api` (the pool's "timeout
+exceeded when trying to connect") is mapped to the same `503`, not to
+`500`.
+
+Measured on the development machine (PostgreSQL in Docker Desktop, one
+`web` process, a second E2E worker running other tests against it): 200
+`POST …/messages` to one conversation issued at the same instant by 20
+members (10 each, under the `message` rate limit) returned 49 × `201` and
+151 × `503` within 3.5 s, and no `500`; the refused sends, retried one
+second apart with the same `clientMessageId`, were all accepted within two
+rounds (206 retry requests), leaving exactly 200 rows and
+`last_sequence = 200`. Before the queue the same burst produced 111
+responses of `500` (PROJECT_STATUS, M3b findings). Sends to one
+conversation are serialized by its row lock, at roughly 25 per second on
+this machine; the queue bounds the wait, it does not raise that rate. Test:
+`apps/web/e2e/messaging-api.spec.ts` › "burst: 200 simultaneous sends …".
+The numbers are re-measured with the load test in MR.
 
 ## 10. Caching policy for authenticated routes
 

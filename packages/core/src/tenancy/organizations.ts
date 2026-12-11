@@ -222,10 +222,9 @@ export async function organizationSlugAvailability(ctx: ServiceContext, slug: st
 
 /** For `GET /me`: the caller's live organizations and workspaces. */
 export async function listMyTenancy(ctx: ServiceContext) {
-  const [organizations, workspaces] = await Promise.all([
-    listOrganizationsForUser(ctx.db, ctx.actor.userId),
-    listWorkspacesForUser(ctx.db, ctx.actor.userId),
-  ]);
+  // One after the other: a request holds one pool connection at a time.
+  const organizations = await listOrganizationsForUser(ctx.db, ctx.actor.userId);
+  const workspaces = await listWorkspacesForUser(ctx.db, ctx.actor.userId);
   return {
     organizations: organizations.map((row) => ({
       id: row.id,

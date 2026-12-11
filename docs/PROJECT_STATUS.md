@@ -407,7 +407,8 @@ How some requirements were tested, where the test is not the literal event:
 
 Findings and known limits, for M3c and MR:
 
-- **`web` answers `500` under a burst of simultaneous sends.** 200 `POST`s
+- **`web` answers `500` under a burst of simultaneous sends** (fixed in
+  M3c Part 1, follow-up 1). 200 `POST`s
   issued at the same instant against one `web` process produced 111
   responses of `500` ("timeout exceeded when trying to connect"): the pool
   holds 10 connections and a request waits 2 s for one. This is M3a
@@ -423,6 +424,7 @@ Findings and known limits, for M3c and MR:
 
 | # | Follow-up | Result | Where |
 |---|---|---|---|
+| 1 | Pool exhaustion is never a `500` | `/api/v1` handlers run inside a bounded in-process queue (8 at once, 256 waiting, 2 s wait; pool 10); a refusal is `503 UNAVAILABLE` with `Retry-After: 1`, decided before any work. A pool wait that still times out is mapped to the same `503`. Burst test: 200 simultaneous sends gave 49 × `201`, 151 × `503`, 0 × `500` in 3.5 s; all 151 succeeded on retry with the same `clientMessageId` within two rounds; exactly 200 rows | `concurrency.ts`, `api.ts`, `http.ts`, `resources.ts`, ARCHITECTURE §9.1, API §1.3, `messaging-api.spec.ts` › "burst: …" |
 | 2 | `pnpm push` is the only way to push | `scripts/push.mjs` runs `scripts/verify.mjs` and runs `git push` only when the gate exited 0; arguments go to `git push`. Checked by hand with a badly formatted file in the tree: lint failed, the script printed "nothing was pushed" and exited 1 | `scripts/push.mjs`, `package.json`, CLAUDE.md "Git rules", README |
 | 3 | The sweep's three statements run on one connection | `revalidate` checks one connection out of the pool (`withConnection`) and runs the session, workspace and conversation statements on it in turn; under `Promise.all` one sweep held three pool connections. The test wraps every pooled client and asserts three statements and that the pool never opened a second connection | `apps/realtime/src/sweeps/revalidate.ts`, `packages/db/src/client.ts`, `gateway-sweep.int.test.ts`, REALTIME_PROTOCOL §9 |
 

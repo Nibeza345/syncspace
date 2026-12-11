@@ -51,6 +51,15 @@ export async function seedOrganizationMember(
   );
 }
 
+/** Rows in `messages` for one conversation, tombstones included. */
+export async function countMessages(conversationId: string): Promise<number> {
+  const { rows } = await db().query<{ n: number }>(
+    "SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1",
+    [conversationId],
+  );
+  return rows[0]?.n ?? 0;
+}
+
 /** Moves an invitation's expiry into the past (no endpoint does this). */
 export async function expireInvitation(invitationId: string): Promise<void> {
   await db().query(

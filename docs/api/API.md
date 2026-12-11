@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR) |
-| Version | 1.7 (2026-12-11) — M3a: §4.5 conversations and §4.6 messages implemented; guest invitations with channels (§4.4) |
+| Version | 1.8 (2026-12-11) — M3c: `503 UNAVAILABLE` with `Retry-After` when the server is busy (§1.3). 1.7: M3a, §4.5 conversations and §4.6 messages implemented; guest invitations with channels (§4.4) |
 | Related | [ADR 0003](../adr/0003-rest-api-and-zod-contracts.md) · [Permissions](../security/PERMISSIONS.md) · [Schema](../database/SCHEMA.md) · [Realtime protocol](REALTIME_PROTOCOL.md) |
 
 ## 1. Conventions
@@ -88,10 +88,19 @@ are bounded by a hard product limit stated on the endpoint.
 | 422 | `VALIDATION_FAILED` | Schema validation failed; `details.fields` lists problems |
 | 429 | `RATE_LIMITED` | See §6; `Retry-After` header set |
 | 500 | `INTERNAL` | Unexpected error; no details leaked |
-| 503 | `UNAVAILABLE` | Dependency down (for example Redis for tickets) |
+| 503 | `UNAVAILABLE` | Dependency down (for example Redis for tickets), or the server is too busy to take the request now; then `Retry-After: 1` is set |
 
-Every endpoint can return `400`, `401`, `413`, `422`, `429`, `500`. The
+Every endpoint can return `400`, `401`, `413`, `422`, `429`, `500`, `503`. The
 "Errors" column lists the additional, endpoint-specific codes.
+
+**Busy (`503` with `Retry-After`).** `/api/v1` handlers reach the database
+through a bounded queue (ARCHITECTURE §9.1). When the queue is full, or a
+request has waited 2 s in it, the answer is `503 UNAVAILABLE` with
+`Retry-After: 1`. The request was not processed: no session was read, no
+rate-limit token spent and nothing written. Clients retry after the stated
+delay; a message send retries with the same `clientMessageId`, so it cannot
+be duplicated. A request that cannot get a database connection is never a
+`500`.
 
 ## 2. Resource shapes
 

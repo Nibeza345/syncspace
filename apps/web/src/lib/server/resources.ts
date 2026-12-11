@@ -4,6 +4,25 @@ import { createEventPublisher, type EventPublisher } from "@syncspace/core";
 import { createDatabase, createPool, type Database, type Pool } from "@syncspace/db";
 import { createJobsClient, enqueueRepublish, type JobsClient } from "@syncspace/jobs";
 import { createLogger, type Logger } from "@syncspace/observability";
+import { AdmissionQueue } from "./concurrency";
+
+/**
+ * The database budget of one `web` process (ARCHITECTURE §9).
+ *
+ * The pool holds `DB_POOL_SIZE` connections and a query waits at most
+ * `DB_POOL_WAIT_MS` for one. API handlers do not go to the pool directly:
+ * `apiRoute` admits `API_DB_CONCURRENCY` of them at a time, each using one
+ * connection at a time, so the pool keeps `DB_POOL_SIZE -
+ * API_DB_CONCURRENCY` connections for page renders, `/api/auth` and health
+ * checks. Up to `API_DB_QUEUE_SIZE` more requests wait in arrival order for
+ * at most `API_DB_QUEUE_WAIT_MS`; beyond either bound the answer is
+ * `503 UNAVAILABLE` with `Retry-After: 1`, before any work was done.
+ */
+export const DB_POOL_SIZE = 10;
+export const DB_POOL_WAIT_MS = 2000;
+export const API_DB_CONCURRENCY = 8;
+export const API_DB_QUEUE_SIZE = 256;
+export const API_DB_QUEUE_WAIT_MS = 2000;
 
 export interface ServerResources {
   env: WebEnv;
@@ -14,6 +33,8 @@ export interface ServerResources {
   rateLimiter: RateLimiter;
   /** Publishes realtime events after commit (REALTIME_PROTOCOL §4, ADR 0009). */
   events: EventPublisher;
+  /** The bounded queue in front of database-bound API handlers. */
+  apiAdmission: AdmissionQueue;
 }
 
 /**
@@ -50,7 +71,12 @@ export function getServerResources(): ServerResources {
     const env = parseEnv(webEnvSchema);
     const logger = createLogger({ service: "web", level: env.LOG_LEVEL });
     const pool = createPool(
-      { connectionString: env.DATABASE_URL, applicationName: "web" },
+      {
+        connectionString: env.DATABASE_URL,
+        applicationName: "web",
+        max: DB_POOL_SIZE,
+        connectionTimeoutMs: DB_POOL_WAIT_MS,
+      },
       (error) => logger.warn({ err: error }, "postgres pool error"),
     );
     const redis = createRedisClient({ url: env.REDIS_URL, connectionName: "web" }, (error) =>
@@ -76,7 +102,21 @@ export function getServerResources(): ServerResources {
       enqueueRepublish: async (job) => enqueueRepublish(await jobs(), job),
       onError: (error, context) => logger.warn({ err: error, ...context }, "event publish failed"),
     });
-    globalStore.__syncspaceResources = { env, logger, pool, db, redis, rateLimiter, events };
+    const apiAdmission = new AdmissionQueue({
+      concurrency: API_DB_CONCURRENCY,
+      queueSize: API_DB_QUEUE_SIZE,
+      waitMs: API_DB_QUEUE_WAIT_MS,
+    });
+    globalStore.__syncspaceResources = {
+      env,
+      logger,
+      pool,
+      db,
+      redis,
+      rateLimiter,
+      events,
+      apiAdmission,
+    };
   }
   return globalStore.__syncspaceResources;
 }

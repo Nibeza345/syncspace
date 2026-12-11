@@ -1,7 +1,9 @@
 import { type ErrorCode, httpStatusForError, makeErrorEnvelope } from "@syncspace/contracts";
 import { DomainError } from "@syncspace/core";
+import { isPoolWaitTimeout } from "@syncspace/db";
 import { createRequestId, runWithRequestId } from "@syncspace/observability";
 import type { z } from "zod";
+import { AdmissionRefusedError } from "./concurrency";
 import { getServerResources } from "./resources";
 
 /**
@@ -18,6 +20,20 @@ export const NO_STORE = "private, no-store";
 export const MAX_BODY_BYTES = 64 * 1024;
 
 const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+/** Seconds a client should wait before retrying a `503` caused by load. */
+export const BUSY_RETRY_AFTER_SECONDS = 1;
+
+/**
+ * `503 UNAVAILABLE` with `Retry-After`: the request was not processed
+ * because the database was busy, and repeating it is safe (a send keeps its
+ * `clientMessageId`).
+ */
+export function busyError(): HttpError {
+  return new HttpError("UNAVAILABLE", "The server is busy. Try again in a moment.", {
+    headers: { "Retry-After": String(BUSY_RETRY_AFTER_SECONDS) },
+  });
+}
 
 /** Stable names for security-relevant refusals (ARCHITECTURE §11.1). */
 export type SecurityEvent =
@@ -110,6 +126,16 @@ export function toErrorResponse(requestId: string, error: unknown): Response {
         ...(denied ? { securityEvent: "authorization_denied" as const } : {}),
       }),
     );
+  }
+  if (error instanceof AdmissionRefusedError) {
+    getServerResources().logger.warn({ reason: error.reason }, "request refused: api queue");
+    return errorResponse(requestId, busyError());
+  }
+  if (isPoolWaitTimeout(error)) {
+    // The backstop: something reached the pool outside the admission queue,
+    // or used more than one connection at a time. Busy, not broken.
+    getServerResources().logger.warn({}, "request refused: database pool wait timed out");
+    return errorResponse(requestId, busyError());
   }
   getServerResources().logger.error({ err: error }, "unhandled error in route handler");
   return errorResponse(requestId, new HttpError("INTERNAL", "Something went wrong."));

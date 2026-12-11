@@ -59,6 +59,22 @@ export async function withConnection<T>(
   }
 }
 
+const POOL_WAIT_TIMEOUT_MESSAGE = "timeout exceeded when trying to connect";
+
+/**
+ * True when `error` (or anything in its `cause` chain) is the pool refusing
+ * to hand out a connection within `connectionTimeoutMs`: the database is
+ * busy, not broken, and the caller may retry.
+ */
+export function isPoolWaitTimeout(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth += 1) {
+    if (current.message === POOL_WAIT_TIMEOUT_MESSAGE) return true;
+    current = current.cause;
+  }
+  return false;
+}
+
 /** Health probe: true when a trivial query succeeds. Never throws. */
 export async function pingDatabase(pool: Pool): Promise<boolean> {
   try {

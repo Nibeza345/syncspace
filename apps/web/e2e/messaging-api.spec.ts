@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { createTenant, signedInUser } from "./support/clients";
-import { seedMember } from "./support/db";
+import { countMessages, seedMember } from "./support/db";
 
 /**
  * Messaging over HTTP (API.md §4.5, §4.6): status codes, the error envelope,
@@ -134,5 +134,98 @@ test.describe("messaging API", () => {
     if (limited === undefined) throw new Error("no rate-limited response");
     expect((await limited.json()).error.code).toBe("RATE_LIMITED");
     expect(Number(limited.headers()["retry-after"])).toBeGreaterThan(0);
+  });
+
+  test("burst: 200 simultaneous sends to one conversation answer only 201, 200 or 503, every 503 succeeds on retry with the same clientMessageId, and exactly 200 rows exist", async () => {
+    test.setTimeout(180_000);
+    // The `message` class allows 20 sends per 10 s per user, so the burst
+    // comes from 20 members sending 10 each, all 200 requests at one instant.
+    const SENDERS = 20;
+    const EACH = 10;
+    const owner = await signedInUser("burst-owner");
+    const tenant = await createTenant(owner.client);
+    const senders = [];
+    for (let batch = 0; batch < SENDERS; batch += 4) {
+      senders.push(
+        ...(await Promise.all(
+          Array.from({ length: 4 }, (_, index) => signedInUser(`burst-${batch + index}`)),
+        )),
+      );
+    }
+    for (const sender of senders) {
+      await seedMember(tenant.organizationId, tenant.workspaceId, sender.userId, "member");
+    }
+    const created = await owner.client.post(`/api/v1/workspaces/${tenant.workspaceId}/channels`, {
+      data: { name: "burst", visibility: "private" },
+    });
+    expect(created.status()).toBe(201);
+    const channelId = ((await created.json()) as { data: { id: string } }).data.id;
+    const added = await owner.client.post(`/api/v1/conversations/${channelId}/members`, {
+      data: { userIds: senders.map((sender) => sender.userId) },
+    });
+    expect(added.status()).toBe(200);
+
+    interface Attempt {
+      sender: (typeof senders)[number];
+      clientMessageId: string;
+      body: string;
+    }
+    const attempts: Attempt[] = senders.flatMap((sender, index) =>
+      Array.from({ length: EACH }, (_, n) => ({
+        sender,
+        clientMessageId: randomUUID(),
+        body: `burst sender ${index} message ${n}`,
+      })),
+    );
+    const send = (attempt: Attempt) =>
+      attempt.sender.client.post(`/api/v1/conversations/${channelId}/messages`, {
+        data: { clientMessageId: attempt.clientMessageId, body: attempt.body },
+      });
+
+    const started = Date.now();
+    const first = await Promise.all(attempts.map(send));
+    const burstMs = Date.now() - started;
+    const statuses = first.map((response) => response.status());
+    const count = (status: number) => statuses.filter((value) => value === status).length;
+    expect(statuses.filter((status) => ![201, 200, 503].includes(status))).toEqual([]);
+    for (const response of first) {
+      if (response.status() !== 503) continue;
+      expect(response.headers()["retry-after"]).toBe("1");
+      expect((await response.json()).error.code).toBe("UNAVAILABLE");
+    }
+
+    // Every refused send is repeated with the same clientMessageId until it
+    // is accepted; a refusal did no work, so none can be a duplicate.
+    let pending = attempts.filter((_, index) => statuses[index] === 503);
+    let retryRounds = 0;
+    const retryStatuses: number[] = [];
+    while (pending.length > 0) {
+      retryRounds += 1;
+      expect(retryRounds).toBeLessThanOrEqual(20);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const responses = await Promise.all(pending.map(send));
+      const next: Attempt[] = [];
+      responses.forEach((response, index) => {
+        retryStatuses.push(response.status());
+        expect([201, 200, 503]).toContain(response.status());
+        const attempt = pending[index];
+        if (response.status() === 503 && attempt !== undefined) next.push(attempt);
+      });
+      pending = next;
+    }
+
+    expect(await countMessages(channelId)).toBe(SENDERS * EACH);
+    const sync = await owner.client.get(`/api/v1/conversations/${channelId}/sync?after=0`);
+    expect((await sync.json()).lastSequence).toBe(SENDERS * EACH);
+    console.log(
+      `BURST_RESULT ${JSON.stringify({
+        requests: attempts.length,
+        burstMs,
+        first: { 201: count(201), 200: count(200), 503: count(503), 500: count(500) },
+        retryRounds,
+        retries: retryStatuses.length,
+        rows: SENDERS * EACH,
+      })}`,
+    );
   });
 });

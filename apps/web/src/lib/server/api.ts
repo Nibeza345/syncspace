@@ -44,10 +44,11 @@ type RouteContext = { params: Promise<Record<string, string | string[] | undefin
 
 /**
  * Wraps an authenticated `/api/v1` handler. The order is fixed:
- * Origin check → session (401) → path IDs (404) → rate limit (per user) →
- * handler. Every response, error or not, carries the envelope,
- * `X-Request-Id` and `Cache-Control: private, no-store`. Authorization
- * happens in the handler's service call, through `@syncspace/authz`.
+ * Origin check → admission queue (503 when the database is busy) → session
+ * (401) → path IDs (404) → rate limit (per user) → handler. Every response,
+ * error or not, carries the envelope, `X-Request-Id` and
+ * `Cache-Control: private, no-store`. Authorization happens in the
+ * handler's service call, through `@syncspace/authz`.
  */
 export function apiRoute<P extends string = never>(
   options: ApiRouteOptions<P>,
@@ -56,37 +57,43 @@ export function apiRoute<P extends string = never>(
   return (request, route) =>
     withRequestContext(request, async (requestId) => {
       assertSameOrigin(request, getServerResources().env.APP_ORIGIN);
-      const current = await requireSession(request);
-      const raw = (await route?.params) ?? {};
-      const params = {} as Record<P, string>;
-      for (const name of options.params ?? []) {
-        const value = raw[name];
-        if (typeof value !== "string" || !UUID.test(value)) {
-          throw new HttpError("NOT_FOUND", "Not found.");
+      // Everything from here reads the database (the session first), so it
+      // runs inside the bounded queue: a refusal is `503` + `Retry-After`,
+      // decided before any work was done and before a rate-limit token was
+      // spent.
+      return getServerResources().apiAdmission.run(async () => {
+        const current = await requireSession(request);
+        const raw = (await route?.params) ?? {};
+        const params = {} as Record<P, string>;
+        for (const name of options.params ?? []) {
+          const value = raw[name];
+          if (typeof value !== "string" || !UUID.test(value)) {
+            throw new HttpError("NOT_FOUND", "Not found.");
+          }
+          params[name] = value.toLowerCase();
         }
-        params[name] = value.toLowerCase();
-      }
-      const rateHeaders = await enforceRateLimits([
-        { rule: options.rateLimit, key: `user:${current.user.id}` },
-        ...(options.perIp === true
-          ? [{ rule: options.rateLimit, key: `ip:${clientIpOf(request)}` }]
-          : []),
-      ]);
-      const service: ServiceContext = {
-        db: getServerResources().db,
-        actor: { userId: current.user.id },
-        events: getServerResources().events,
-      };
-      const result = await handler({ request, requestId, current, params, service });
-      const headers = new Headers(rateHeaders);
-      for (const cookie of current.setCookies) headers.append("Set-Cookie", cookie);
-      if (result.status === 204) {
-        for (const [name, value] of Object.entries(baseHeaders(requestId))) {
-          headers.set(name, value);
+        const rateHeaders = await enforceRateLimits([
+          { rule: options.rateLimit, key: `user:${current.user.id}` },
+          ...(options.perIp === true
+            ? [{ rule: options.rateLimit, key: `ip:${clientIpOf(request)}` }]
+            : []),
+        ]);
+        const service: ServiceContext = {
+          db: getServerResources().db,
+          actor: { userId: current.user.id },
+          events: getServerResources().events,
+        };
+        const result = await handler({ request, requestId, current, params, service });
+        const headers = new Headers(rateHeaders);
+        for (const cookie of current.setCookies) headers.append("Set-Cookie", cookie);
+        if (result.status === 204) {
+          for (const [name, value] of Object.entries(baseHeaders(requestId))) {
+            headers.set(name, value);
+          }
+          return new Response(null, { status: 204, headers });
         }
-        return new Response(null, { status: 204, headers });
-      }
-      return jsonResponse(result.body, { status: result.status ?? 200, requestId, headers });
+        return jsonResponse(result.body, { status: result.status ?? 200, requestId, headers });
+      });
     });
 }
 
