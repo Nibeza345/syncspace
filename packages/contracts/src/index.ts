@@ -4,4 +4,6 @@ export * from "./endpoints.js";
 export * from "./health.js";
 export * from "./identity.js";
 export * from "./invitations.js";
+export * from "./messaging.js";
+export * from "./realtime/v1/events.js";
 export * from "./tenancy.js";

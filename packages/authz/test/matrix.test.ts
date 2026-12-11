@@ -11,15 +11,24 @@ import {
 } from "../src/index.js";
 
 /**
- * PERMISSIONS.md §3, §4.1, §4.4 and §5 as a data table (§7). Every row is
+ * PERMISSIONS.md §3, §4.1, §4.2, §4.4 and §5 as a data table (§7). Every row is
  * one generated test case: permission × role × condition → expected outcome.
  * A permission in the code without rows here, or rows for a permission the
  * code does not know, fails the coverage test (NFR-017).
  *
- * Outcomes: allow, forbidden (403), not_found (404), last_owner (409).
+ * Outcomes: allow, forbidden (403), not_found (404), and the 409s
+ * last_owner, last_member, default_channel; conversation_archived (403
+ * CONVERSATION_ARCHIVED).
  */
 
-type Outcome = "allow" | "forbidden" | "not_found" | "last_owner";
+type Outcome =
+  | "allow"
+  | "forbidden"
+  | "not_found"
+  | "last_owner"
+  | "last_member"
+  | "default_channel"
+  | "conversation_archived";
 
 const ME = "0193a5b2-7c1e-7a10-9f6b-000000000001";
 const OTHER = "0193a5b2-7c1e-7a10-9f6b-000000000002";
@@ -243,6 +252,15 @@ const WS_SIMPLE: Record<string, Record<WorkspaceRole, Outcome>> = {
   "invitation.revoke": { owner: "allow", admin: "allow", member: "forbidden", guest: "forbidden" },
   "audit.read": { owner: "allow", admin: "allow", member: "forbidden", guest: "forbidden" },
   "presence.read": { owner: "allow", admin: "allow", member: "allow", guest: "allow" }, // guests: filtered
+  "channel.create": { owner: "allow", admin: "allow", member: "allow", guest: "forbidden" },
+  "channel.browse": { owner: "allow", admin: "allow", member: "allow", guest: "forbidden" },
+  "dm.create": { owner: "allow", admin: "allow", member: "allow", guest: "forbidden" },
+  "realtime.subscribe.workspace": {
+    owner: "allow",
+    admin: "allow",
+    member: "allow",
+    guest: "allow",
+  },
 };
 for (const [permission, expected] of Object.entries(WS_SIMPLE)) {
   for (const role of W_ROLES) {
@@ -448,6 +466,416 @@ rows.push(
   },
 );
 
+// ---- §4.2 conversations and messages ---------------------------------------------
+
+type ConvFacts = Extract<Facts, { kind: "conversation" }>;
+type ConvShape = NonNullable<ConvFacts["conversation"]>;
+
+const PUBLIC: ConvShape = {
+  kind: "channel",
+  visibility: "public",
+  isDefault: false,
+  archived: false,
+  createdBy: OTHER,
+};
+const PRIVATE: ConvShape = { ...PUBLIC, visibility: "private" };
+const DEFAULT: ConvShape = { ...PUBLIC, isDefault: true };
+const ARCHIVED: ConvShape = { ...PUBLIC, archived: true };
+const MINE: ConvShape = { ...PUBLIC, createdBy: ME };
+const DM: ConvShape = { ...PUBLIC, kind: "dm", visibility: "private" };
+const GROUP_DM: ConvShape = { ...DM, kind: "group_dm" };
+
+function cv(
+  role: WorkspaceRole | null,
+  conversation: ConvShape | null,
+  extra: Partial<Omit<ConvFacts, "kind" | "conversation">> = {},
+): Facts {
+  return {
+    kind: "conversation",
+    actorId: ME,
+    actorRole: role,
+    conversation,
+    isMember: true,
+    memberCount: 5,
+    ...extra,
+  };
+}
+
+const CONVERSATION_PERMISSIONS = [
+  "conversation.read",
+  "channel.join",
+  "channel.leave",
+  "channel.update",
+  "channel.archive",
+  "channel.delete",
+  "channel.member.add",
+  "channel.member.remove",
+  "message.send",
+  "message.edit",
+  "message.delete.own",
+  "message.delete.any",
+  "conversation.mark_read",
+  "realtime.subscribe.conversation",
+] as const;
+
+type ByRole = Record<WorkspaceRole, Outcome>;
+const all = (outcome: Outcome): ByRole => ({
+  owner: outcome,
+  admin: outcome,
+  member: outcome,
+  guest: outcome,
+});
+const notGuest = (outcome: Outcome, guest: Outcome): ByRole => ({
+  owner: outcome,
+  admin: outcome,
+  member: outcome,
+  guest,
+});
+const moderators = (outcome: Outcome, others: Outcome): ByRole => ({
+  owner: outcome,
+  admin: outcome,
+  member: others,
+  guest: others,
+});
+
+function convRows(
+  permission: string,
+  condition: string,
+  facts: (role: WorkspaceRole) => Facts,
+  expected: ByRole,
+) {
+  for (const role of W_ROLES) {
+    rows.push({ permission, role, condition, facts: facts(role), expected: expected[role] });
+  }
+}
+
+const OWN_MESSAGE = { authorId: ME, deleted: false };
+const OTHERS_MESSAGE = { authorId: OTHER, deleted: false };
+const memberTarget = (role: WorkspaceRole | null, isMember = true) => ({
+  userId: OTHER,
+  role,
+  isMember,
+});
+
+// Outsiders: another tenant, or no workspace membership. Always 404.
+for (const permission of CONVERSATION_PERMISSIONS) {
+  rows.push(
+    {
+      permission,
+      role: "none",
+      condition: "not a workspace member / other tenant",
+      facts: cv(null, PUBLIC, { isMember: false }),
+      expected: "not_found",
+    },
+    {
+      permission,
+      role: "owner",
+      condition: "conversation missing or deleted",
+      facts: cv("owner", null, { isMember: false }),
+      expected: "not_found",
+    },
+  );
+  // A private channel or DM the actor is not in is invisible, even to owners.
+  convRows(
+    permission,
+    "private channel, not a member",
+    (r) => cv(r, PRIVATE, { isMember: false }),
+    all("not_found"),
+  );
+  convRows(
+    permission,
+    "DM, not a participant",
+    (r) => cv(r, DM, { isMember: false }),
+    all("not_found"),
+  );
+}
+
+// conversation.read: members; or a public channel previewed by a non-guest.
+convRows("conversation.read", "public channel, member", (r) => cv(r, PUBLIC), all("allow"));
+convRows(
+  "conversation.read",
+  "public channel, not a member",
+  (r) => cv(r, PUBLIC, { isMember: false }),
+  notGuest("allow", "not_found"),
+);
+convRows("conversation.read", "private channel, member", (r) => cv(r, PRIVATE), all("allow"));
+convRows("conversation.read", "group DM, participant", (r) => cv(r, GROUP_DM), all("allow"));
+
+for (const permission of ["realtime.subscribe.conversation", "conversation.mark_read"]) {
+  convRows(permission, "member", (r) => cv(r, PUBLIC), all("allow"));
+  convRows(permission, "DM participant", (r) => cv(r, DM), all("allow"));
+  // Previewing a public channel does not allow subscribing or read state.
+  convRows(
+    permission,
+    "public channel, not a member",
+    (r) => cv(r, PUBLIC, { isMember: false }),
+    notGuest("forbidden", "not_found"),
+  );
+}
+
+convRows(
+  "channel.join",
+  "public channel, not a member",
+  (r) => cv(r, PUBLIC, { isMember: false }),
+  notGuest("allow", "not_found"),
+);
+convRows(
+  "channel.join",
+  "archived public channel",
+  (r) => cv(r, ARCHIVED, { isMember: false }),
+  notGuest("conversation_archived", "not_found"),
+);
+convRows("channel.join", "DM", (r) => cv(r, DM), all("forbidden"));
+
+convRows("channel.leave", "public channel, member", (r) => cv(r, PUBLIC), all("allow"));
+convRows("channel.leave", "default channel", (r) => cv(r, DEFAULT), all("default_channel"));
+convRows(
+  "channel.leave",
+  "private channel, last member",
+  (r) => cv(r, PRIVATE, { memberCount: 1 }),
+  all("last_member"),
+);
+convRows(
+  "channel.leave",
+  "private channel, two members",
+  (r) => cv(r, PRIVATE, { memberCount: 2 }),
+  all("allow"),
+);
+convRows(
+  "channel.leave",
+  "public channel, not a member",
+  (r) => cv(r, PUBLIC, { isMember: false }),
+  notGuest("forbidden", "not_found"),
+);
+convRows("channel.leave", "DM (cannot be left)", (r) => cv(r, DM), all("forbidden"));
+
+for (const permission of ["channel.update", "channel.archive", "channel.delete"]) {
+  convRows(
+    permission,
+    "public channel, member, not creator",
+    (r) => cv(r, PUBLIC),
+    moderators("allow", "forbidden"),
+  );
+  convRows(permission, "public channel, not a member", (r) => cv(r, PUBLIC, { isMember: false }), {
+    owner: "allow",
+    admin: "allow",
+    member: "forbidden",
+    guest: "not_found",
+  });
+  convRows(permission, "creator, member", (r) => cv(r, MINE), notGuest("allow", "forbidden"));
+  convRows(permission, "creator, no longer a member", (r) => cv(r, MINE, { isMember: false }), {
+    owner: "allow",
+    admin: "allow",
+    member: "forbidden",
+    guest: "not_found",
+  });
+  convRows(permission, "DM or group DM (no managers)", (r) => cv(r, GROUP_DM), all("forbidden"));
+}
+convRows(
+  "channel.update",
+  "default channel, topic",
+  (r) => cv(r, DEFAULT),
+  moderators("allow", "forbidden"),
+);
+convRows(
+  "channel.update",
+  "default channel, made private",
+  (r) => cv(r, DEFAULT, { makesPrivate: true }),
+  moderators("default_channel", "forbidden"),
+);
+convRows(
+  "channel.archive",
+  "default channel",
+  (r) => cv(r, DEFAULT),
+  moderators("default_channel", "forbidden"),
+);
+convRows(
+  "channel.delete",
+  "default channel",
+  (r) => cv(r, DEFAULT),
+  moderators("default_channel", "forbidden"),
+);
+
+convRows(
+  "channel.member.add",
+  "member, target a workspace member",
+  (r) => cv(r, PRIVATE, { target: memberTarget("member", false) }),
+  notGuest("allow", "forbidden"),
+);
+convRows(
+  "channel.member.add",
+  "public channel, not a member",
+  (r) => cv(r, PUBLIC, { isMember: false, target: memberTarget("member", false) }),
+  {
+    owner: "allow",
+    admin: "allow",
+    member: "forbidden",
+    guest: "not_found",
+  },
+);
+convRows(
+  "channel.member.add",
+  "target not a workspace member",
+  (r) => cv(r, PUBLIC, { target: memberTarget(null, false) }),
+  notGuest("not_found", "forbidden"),
+);
+convRows(
+  "channel.member.add",
+  "archived channel",
+  (r) => cv(r, ARCHIVED, { target: memberTarget("member", false) }),
+  notGuest("conversation_archived", "forbidden"),
+);
+convRows(
+  "channel.member.add",
+  "DM",
+  (r) => cv(r, DM, { target: memberTarget("member", false) }),
+  all("forbidden"),
+);
+
+convRows(
+  "channel.member.remove",
+  "public channel, target a member",
+  (r) => cv(r, PUBLIC, { target: memberTarget("member") }),
+  moderators("allow", "forbidden"),
+);
+convRows(
+  "channel.member.remove",
+  "creator, member",
+  (r) => cv(r, MINE, { target: memberTarget("member") }),
+  notGuest("allow", "forbidden"),
+);
+convRows(
+  "channel.member.remove",
+  "target not in the channel",
+  (r) => cv(r, PUBLIC, { target: memberTarget("member", false) }),
+  moderators("not_found", "forbidden"),
+);
+convRows(
+  "channel.member.remove",
+  "default channel, non-guest target",
+  (r) => cv(r, DEFAULT, { target: memberTarget("member") }),
+  moderators("default_channel", "forbidden"),
+);
+convRows(
+  "channel.member.remove",
+  "default channel, guest target",
+  (r) => cv(r, DEFAULT, { target: memberTarget("guest") }),
+  moderators("allow", "forbidden"),
+);
+convRows(
+  "channel.member.remove",
+  "private channel, removing its last member (self)",
+  (r) =>
+    cv(
+      r,
+      { ...PRIVATE, createdBy: ME },
+      { memberCount: 1, target: { userId: ME, role: r, isMember: true } },
+    ),
+  notGuest("last_member", "forbidden"),
+);
+convRows(
+  "channel.member.remove",
+  "DM",
+  (r) => cv(r, DM, { target: memberTarget("member") }),
+  all("forbidden"),
+);
+
+convRows("message.send", "member", (r) => cv(r, PUBLIC), all("allow"));
+convRows("message.send", "DM participant", (r) => cv(r, DM), all("allow"));
+convRows("message.send", "archived channel", (r) => cv(r, ARCHIVED), all("conversation_archived"));
+convRows(
+  "message.send",
+  "public channel, not a member",
+  (r) => cv(r, PUBLIC, { isMember: false }),
+  notGuest("forbidden", "not_found"),
+);
+
+convRows(
+  "message.edit",
+  "own message",
+  (r) => cv(r, PUBLIC, { message: OWN_MESSAGE }),
+  all("allow"),
+);
+convRows(
+  "message.edit",
+  "another person's message (never admins)",
+  (r) => cv(r, PUBLIC, { message: OTHERS_MESSAGE }),
+  all("forbidden"),
+);
+convRows(
+  "message.edit",
+  "own deleted message",
+  (r) => cv(r, PUBLIC, { message: { authorId: ME, deleted: true } }),
+  all("forbidden"),
+);
+convRows(
+  "message.edit",
+  "own message, no longer a member",
+  (r) => cv(r, PUBLIC, { isMember: false, message: OWN_MESSAGE }),
+  notGuest("forbidden", "not_found"),
+);
+convRows(
+  "message.edit",
+  "own message, archived channel",
+  (r) => cv(r, ARCHIVED, { message: OWN_MESSAGE }),
+  all("conversation_archived"),
+);
+
+convRows(
+  "message.delete.own",
+  "own message",
+  (r) => cv(r, PUBLIC, { message: OWN_MESSAGE }),
+  all("allow"),
+);
+convRows(
+  "message.delete.own",
+  "own message in a DM",
+  (r) => cv(r, DM, { message: OWN_MESSAGE }),
+  all("allow"),
+);
+convRows(
+  "message.delete.own",
+  "another person's message",
+  (r) => cv(r, PUBLIC, { message: OTHERS_MESSAGE }),
+  all("forbidden"),
+);
+convRows(
+  "message.delete.own",
+  "own message, no longer a member",
+  (r) => cv(r, PUBLIC, { isMember: false, message: OWN_MESSAGE }),
+  notGuest("forbidden", "not_found"),
+);
+
+convRows(
+  "message.delete.any",
+  "channel, member",
+  (r) => cv(r, PUBLIC, { message: OTHERS_MESSAGE }),
+  moderators("allow", "forbidden"),
+);
+convRows(
+  "message.delete.any",
+  "public channel, not a member",
+  (r) => cv(r, PUBLIC, { isMember: false, message: OTHERS_MESSAGE }),
+  {
+    owner: "allow",
+    admin: "allow",
+    member: "forbidden",
+    guest: "not_found",
+  },
+);
+convRows(
+  "message.delete.any",
+  "DM (nobody deletes another's message)",
+  (r) => cv(r, DM, { message: OTHERS_MESSAGE }),
+  all("forbidden"),
+);
+convRows(
+  "message.delete.any",
+  "group DM",
+  (r) => cv(r, GROUP_DM, { message: OTHERS_MESSAGE }),
+  all("forbidden"),
+);
+
 // ---- the generated cases ------------------------------------------------------------
 
 function outcome(permission: string, facts: Facts): Outcome {
@@ -457,7 +885,7 @@ function outcome(permission: string, facts: Facts): Outcome {
   return decision.reason;
 }
 
-describe("policy matrix (PERMISSIONS §3, §4.1, §4.4, §5)", () => {
+describe("policy matrix (PERMISSIONS §3, §4.1, §4.2, §4.4, §5)", () => {
   it.each(rows.map((row) => [row.permission, row.role, row.condition, row.expected, row] as const))(
     "%s | %s | %s → %s",
     (_permission, _role, _condition, _expected, row) => {
@@ -499,7 +927,7 @@ describe("matrix coverage", () => {
   });
 
   it("denies unknown permissions (default deny)", () => {
-    for (const permission of ["channel.create", "", "workspace.destroy", "account.delete"]) {
+    for (const permission of ["channel.destroy", "", "workspace.destroy", "account.delete"]) {
       expect(decide(permission, ws("owner"))).toEqual({
         allowed: false,
         reason: "unknown_permission",
@@ -508,11 +936,18 @@ describe("matrix coverage", () => {
         allowed: false,
         reason: "unknown_permission",
       });
+      expect(decide(permission, cv("owner", PUBLIC))).toEqual({
+        allowed: false,
+        reason: "unknown_permission",
+      });
     }
+    // Facts of the wrong kind are refused too.
+    expect(decide("message.send", ws("owner")).allowed).toBe(false);
+    expect(decide("workspace.read", cv("owner", PUBLIC)).allowed).toBe(false);
   });
 
   it(`generates ${rows.length} cases`, () => {
-    expect(rows.length).toBeGreaterThan(150);
+    expect(rows.length).toBeGreaterThan(600);
   });
 });
 
@@ -529,6 +964,10 @@ describe("derived views used by the UI (the server re-checks every action)", () 
       "invitation.revoke",
       "audit.read",
       "presence.read",
+      "channel.create",
+      "channel.browse",
+      "dm.create",
+      "realtime.subscribe.workspace",
     ]);
   });
 

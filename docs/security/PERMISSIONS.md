@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR) |
-| Version | 1.5 (2026-12-11) — M2b: invitation permissions implemented |
+| Version | 1.6 (2026-12-11) — M3a: conversation and message permissions (§4.2) implemented and in the matrix test |
 | Related | [ADR 0005](../adr/0005-authorization-policy-module.md) · [API](../api/API.md) · [Threat model](THREAT_MODEL.md) · [Schema](../database/SCHEMA.md) |
 
 ## 1. Model
@@ -78,7 +78,7 @@ Legend: ✅ allowed · ❌ denied · ◐ allowed only under the stated condition
 | `workspace.update` | ✅ | ❌ | ❌ | ❌ | |
 | `workspace.delete` | ✅ | ❌ | ❌ | ❌ | |
 | `workspace.leave` | ◐ | ✅ | ✅ | ✅ | An owner may leave only if another owner exists |
-| `member.list` | ✅ | ✅ | ✅ | ◐ | Guests see only people who share a conversation or document with them (until conversations and documents exist, M3 and M4, that is the guest alone). Email addresses are returned to owners and admins only |
+| `member.list` | ✅ | ✅ | ✅ | ◐ | Guests see only people who share a conversation or document with them (since M3a: a conversation; documents join in M4), and themselves. Email addresses are returned to owners and admins only |
 | `member.role.update` | ✅ | ◐ | ❌ | ❌ | Rules in §5 |
 | `member.remove` | ✅ | ◐ | ❌ | ❌ | Admin: targets with role member or guest only. Last owner protected. Nobody removes themselves: that is `workspace.leave` |
 | `invitation.create` | ✅ | ✅ | ❌ | ❌ | Invitation role is member or guest only |
@@ -230,13 +230,15 @@ The matrix in this file is mirrored as a data table in
 `packages/authz/test/matrix.test.ts`: every permission × role × condition
 combination is one generated test case, so a permission cannot be added to the
 code without a row here, and coverage of the policy table is measured
-(NFR-017). Since M2b it covers §3, §4.1, §4.4 and §5 in 218 generated cases
-(every permission × every role and outsiders × the conditions above), and a
-coverage test fails when the code and the table name different permissions.
-The conversation and document permissions of §4.2 and §4.3 join it in M3 and
-M4.
+(NFR-017). Since M3a it covers §3, §4.1, §4.2, §4.4 and §5 in 656 generated
+cases (every permission × every role and outsiders × the conditions above,
+including the default channel, the last member of a private channel,
+archived channels, DMs and messages by another author), and a coverage test
+fails when the code and the table name different permissions. The document
+permissions of §4.3 join it in M4.
 
 A lint rule (`syncspace/no-role-comparison`) reports any comparison of role
 values outside `packages/authz`. Clients receive what the caller may do
 (`permissions` on organizations and workspaces, `actions` on members),
-computed by the policy, so the interface never compares roles either.
+computed by the policy, so the interface never compares roles either. Which
+role belongs in the default channel is the policy's `joinsDefaultChannel`.

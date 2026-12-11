@@ -6,14 +6,17 @@
  * memberships into decisions; a lint rule forbids comparing roles elsewhere.
  * The default is deny.
  */
-import type { Executor } from "@syncspace/db";
+import { type Executor, resolveConversationWorkspace } from "@syncspace/db";
 import {
+  type ConversationResource,
+  loadConversationFacts,
   loadOrganizationFacts,
   loadWorkspaceFacts,
   type OrganizationResource,
   type WorkspaceResource,
 } from "./facts.js";
 import {
+  type ConversationFacts,
   type Decision,
   decide,
   type OrganizationFacts,
@@ -23,6 +26,8 @@ import {
 
 export * from "./rules.js";
 export {
+  type ConversationResource,
+  loadConversationFacts,
   loadOrganizationFacts,
   loadWorkspaceFacts,
   type OrganizationResource,
@@ -40,7 +45,8 @@ export interface OwnedResource {
   ownerId: string;
 }
 
-export type Resource = OwnedResource | OrganizationResource | WorkspaceResource;
+export type Resource =
+  OwnedResource | OrganizationResource | WorkspaceResource | ConversationResource;
 
 export type CheckResult<F> = Decision & { facts: F };
 
@@ -81,6 +87,38 @@ export async function checkOrganization(
   return { ...decide(permission, facts), facts };
 }
 
+/**
+ * Loads the facts for a conversation resource and decides. Without a
+ * `workspaceId` (a `/conversations/{id}` path) the conversation's workspace
+ * is resolved first; an unknown conversation is `not_found`.
+ */
+export async function checkConversation(
+  db: Executor,
+  actor: Actor,
+  permission: string,
+  resource: Omit<ConversationResource, "kind" | "workspaceId"> & { workspaceId?: string },
+): Promise<CheckResult<ConversationFacts> & { workspaceId: string | null }> {
+  const workspaceId =
+    resource.workspaceId ?? (await resolveConversationWorkspace(db, resource.conversationId));
+  if (workspaceId === null) {
+    const facts: ConversationFacts = {
+      kind: "conversation",
+      actorId: actor.userId,
+      actorRole: null,
+      conversation: null,
+      isMember: false,
+      memberCount: 0,
+    };
+    return { ...decide(permission, facts), facts, workspaceId: null };
+  }
+  const facts = await loadConversationFacts(db, actor.userId, {
+    ...resource,
+    kind: "conversation",
+    workspaceId,
+  });
+  return { ...decide(permission, facts), facts, workspaceId };
+}
+
 /** `can(db, actor, permission, resource) → allow | deny(reason)`. */
 export async function can(
   db: Executor,
@@ -97,6 +135,11 @@ export async function can(
     const { kind: _kind, ...rest } = resource;
     const { facts: _facts, ...decision } = await checkOrganization(db, actor, permission, rest);
     return decision;
+  }
+  if (resource.kind === "conversation") {
+    const { kind: _kind, ...rest } = resource;
+    const result = await checkConversation(db, actor, permission, rest);
+    return result.allowed ? { allowed: true } : { allowed: false, reason: result.reason };
   }
   return canSelf(actor, permission, resource);
 }

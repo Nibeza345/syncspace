@@ -30,7 +30,11 @@ export const ORGANIZATION_PERMISSIONS = [
   "org.audit.read",
 ] as const;
 
-/** PERMISSIONS.md §4.1. */
+/**
+ * PERMISSIONS.md §4.1, and the §4.2 permissions decided against the
+ * workspace (no conversation yet): creating channels and DMs, browsing
+ * public channels, subscribing to the workspace topic.
+ */
 export const WORKSPACE_PERMISSIONS = [
   "workspace.read",
   "workspace.update",
@@ -44,6 +48,10 @@ export const WORKSPACE_PERMISSIONS = [
   "invitation.revoke",
   "audit.read",
   "presence.read",
+  "channel.create",
+  "channel.browse",
+  "dm.create",
+  "realtime.subscribe.workspace",
 ] as const;
 
 export type OrganizationPermission = (typeof ORGANIZATION_PERMISSIONS)[number];

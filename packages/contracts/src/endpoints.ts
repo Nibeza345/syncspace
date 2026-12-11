@@ -8,14 +8,20 @@
  */
 
 export type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
-export type RateLimitClass = "read" | "write" | "admin" | "invite";
+export type RateLimitClass = "read" | "write" | "admin" | "invite" | "message";
 
-/** Which path parameter names the tenant that authorizes the request. */
-export type EndpointScope = "account" | "organization" | "workspace";
+/**
+ * Which path parameter names the tenant that authorizes the request. A
+ * `conversation` path is resolved to its workspace on the server.
+ */
+export type EndpointScope = "account" | "organization" | "workspace" | "conversation";
 
 export interface EndpointSpec {
   method: HttpMethod;
-  /** Path under `/api/v1`, with `{organizationId}`, `{workspaceId}`, `{userId}`, `{invitationId}`. */
+  /**
+   * Path under `/api/v1`, with `{organizationId}`, `{workspaceId}`, `{userId}`,
+   * `{invitationId}`, `{conversationId}`, `{messageId}`.
+   */
   path: string;
   permission: string;
   rateLimit: RateLimitClass;
@@ -25,6 +31,9 @@ export interface EndpointSpec {
   /** Query string for generated tests. */
   exampleQuery?: string;
 }
+
+/** A well-formed ID that names nothing, for example bodies. */
+const EXAMPLE_ID = "0193a5b2-7c1e-7a10-9f6b-0000000e0001";
 
 export const ENDPOINTS: readonly EndpointSpec[] = [
   // §4.1 Account
@@ -225,5 +234,155 @@ export const ENDPOINTS: readonly EndpointSpec[] = [
     rateLimit: "invite",
     scope: "account",
     exampleBody: { token: "fake-invitation-credential" },
+  },
+  // §4.5 Conversations
+  {
+    method: "GET",
+    path: "/workspaces/{workspaceId}/conversations",
+    permission: "workspace.read",
+    rateLimit: "read",
+    scope: "workspace",
+  },
+  {
+    method: "GET",
+    path: "/workspaces/{workspaceId}/channels",
+    permission: "channel.browse",
+    rateLimit: "read",
+    scope: "workspace",
+  },
+  {
+    method: "POST",
+    path: "/workspaces/{workspaceId}/channels",
+    permission: "channel.create",
+    rateLimit: "write",
+    scope: "workspace",
+    exampleBody: { name: "example-channel", visibility: "public" },
+  },
+  {
+    method: "POST",
+    path: "/workspaces/{workspaceId}/dms",
+    permission: "dm.create",
+    rateLimit: "write",
+    scope: "workspace",
+    exampleBody: { userIds: [EXAMPLE_ID] },
+  },
+  {
+    method: "GET",
+    path: "/conversations/{conversationId}",
+    permission: "conversation.read",
+    rateLimit: "read",
+    scope: "conversation",
+  },
+  {
+    method: "PATCH",
+    path: "/conversations/{conversationId}",
+    permission: "channel.update",
+    rateLimit: "write",
+    scope: "conversation",
+    exampleBody: { topic: "Example topic" },
+  },
+  {
+    method: "POST",
+    path: "/conversations/{conversationId}/archive",
+    permission: "channel.archive",
+    rateLimit: "write",
+    scope: "conversation",
+  },
+  {
+    method: "POST",
+    path: "/conversations/{conversationId}/unarchive",
+    permission: "channel.archive",
+    rateLimit: "write",
+    scope: "conversation",
+  },
+  {
+    method: "DELETE",
+    path: "/conversations/{conversationId}",
+    permission: "channel.delete",
+    rateLimit: "admin",
+    scope: "conversation",
+  },
+  {
+    method: "POST",
+    path: "/conversations/{conversationId}/join",
+    permission: "channel.join",
+    rateLimit: "write",
+    scope: "conversation",
+  },
+  {
+    method: "POST",
+    path: "/conversations/{conversationId}/leave",
+    permission: "channel.leave",
+    rateLimit: "write",
+    scope: "conversation",
+  },
+  {
+    method: "GET",
+    path: "/conversations/{conversationId}/members",
+    permission: "conversation.read",
+    rateLimit: "read",
+    scope: "conversation",
+  },
+  {
+    method: "POST",
+    path: "/conversations/{conversationId}/members",
+    permission: "channel.member.add",
+    rateLimit: "write",
+    scope: "conversation",
+    exampleBody: { userIds: [EXAMPLE_ID] },
+  },
+  {
+    method: "DELETE",
+    path: "/conversations/{conversationId}/members/{userId}",
+    permission: "channel.member.remove",
+    rateLimit: "write",
+    scope: "conversation",
+  },
+  // §4.6 Messages
+  {
+    method: "GET",
+    path: "/conversations/{conversationId}/messages",
+    permission: "conversation.read",
+    rateLimit: "read",
+    scope: "conversation",
+  },
+  {
+    method: "GET",
+    path: "/conversations/{conversationId}/sync",
+    permission: "conversation.read",
+    rateLimit: "read",
+    scope: "conversation",
+    exampleQuery: "after=0",
+  },
+  {
+    method: "POST",
+    path: "/conversations/{conversationId}/messages",
+    permission: "message.send",
+    rateLimit: "message",
+    scope: "conversation",
+    exampleBody: { clientMessageId: EXAMPLE_ID, body: "Example message" },
+  },
+  {
+    method: "PATCH",
+    path: "/conversations/{conversationId}/messages/{messageId}",
+    permission: "message.edit",
+    rateLimit: "message",
+    scope: "conversation",
+    exampleBody: { body: "Edited example" },
+  },
+  {
+    method: "DELETE",
+    path: "/conversations/{conversationId}/messages/{messageId}",
+    permission: "message.delete.own",
+    rateLimit: "message",
+    scope: "conversation",
+  },
+  {
+    method: "POST",
+    path: "/conversations/{conversationId}/read",
+    permission: "conversation.mark_read",
+    rateLimit: "write",
+    scope: "conversation",
+    exampleBody: { sequence: 0 },
   },
 ];

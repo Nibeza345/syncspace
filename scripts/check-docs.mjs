@@ -165,38 +165,50 @@ const tables = new Set([...schema.matchAll(/^### 4\.\d+ `([a-z_]+)`/gm)].map((m)
 
 // 3b. Endpoint catalogue ------------------------------------------------------
 // packages/contracts/src/endpoints.ts lists the implemented /api/v1 endpoints
-// (generated tests use it). API.md §4.1–§4.4, the implemented sections, must
-// list exactly those, with the same permission.
+// (generated tests use it). API.md §4.1–§4.6, the implemented sections, must
+// list exactly those, with the same permission and rate-limit class.
 {
   const problems = [];
   const source = read("packages/contracts/src/endpoints.ts");
   const catalogue = new Map(
-    [...source.matchAll(/method: "([A-Z]+)",\s*path: "([^"]+)",\s*permission: "([^"]+)"/g)].map(
-      (m) => [`${m[1]} ${m[2]}`, m[3]],
-    ),
+    [
+      ...source.matchAll(
+        /method: "([A-Z]+)",\s*path: "([^"]+)",\s*permission: "([^"]+)",\s*rateLimit: "([^"]+)"/g,
+      ),
+    ].map((m) => [`${m[1]} ${m[2]}`, { permission: m[3], rateLimit: m[4] }]),
   );
   const start = api.indexOf("### 4.1 Account");
-  const end = api.indexOf("### 4.5 ");
-  const documented = new Map(
-    [
-      ...api
-        .slice(start, end)
-        .matchAll(/^\| (GET|POST|PATCH|DELETE) \| `([^`]+)` \| [^|]+ \| `([^`]+)` \|/gm),
-    ].map((m) => [`${m[1]} ${m[2]}`, m[3]]),
-  );
-  for (const [endpoint, permission] of catalogue) {
-    if (!documented.has(endpoint))
-      problems.push(`ENDPOINTS has ${endpoint}, API.md §4.1–§4.4 does not`);
-    else if (documented.get(endpoint) !== permission) {
-      problems.push(
-        `${endpoint}: ENDPOINTS says ${permission}, API.md says ${documented.get(endpoint)}`,
-      );
+  const end = api.indexOf("### 4.7 ");
+  const documented = new Map();
+  for (const line of api.slice(start, end).split("\n")) {
+    if (!/^\| (GET|POST|PATCH|DELETE) \| `/.test(line)) continue;
+    const row = cells(line);
+    const first = (cell) => /`([^`]+)`/.exec(cell ?? "")?.[1];
+    documented.set(`${row[0]} ${first(row[1])}`, {
+      permission: first(row[3]),
+      rateLimit: first(row.at(-1)),
+    });
+  }
+  for (const [endpoint, spec] of catalogue) {
+    const doc = documented.get(endpoint);
+    if (doc === undefined) {
+      problems.push(`ENDPOINTS has ${endpoint}, API.md §4.1–§4.6 does not`);
+      continue;
+    }
+    for (const key of ["permission", "rateLimit"]) {
+      if (doc[key] !== spec[key]) {
+        problems.push(`${endpoint}: ENDPOINTS says ${key} ${spec[key]}, API.md says ${doc[key]}`);
+      }
     }
   }
   for (const endpoint of documented.keys()) {
     if (!catalogue.has(endpoint)) problems.push(`API.md lists ${endpoint}, ENDPOINTS does not`);
   }
-  report("endpoint catalogue", problems, `${catalogue.size} endpoints, API.md §4.1–§4.4 in step`);
+  report(
+    "endpoint catalogue",
+    problems,
+    `${catalogue.size} endpoints, API.md §4.1–§4.6 in step (permission and rate-limit class)`,
+  );
 }
 
 // 4. Requirements ------------------------------------------------------------
