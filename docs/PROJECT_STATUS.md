@@ -52,7 +52,7 @@ M1 is delivered in two parts:
 | M2a Follow-ups, tenancy, authorization, audit, workspace shell | Done | CI green on `main` (run 48074915797) |
 | M2b Invitations and the join flow | Done | See "M2b results"; M2 complete |
 | M3a Messaging back end | Done | See "M3a results"; CI green on `main` (run 48808846705) |
-| M3b Realtime gateway | Done | See "M3b results" |
+| M3b Realtime gateway | Done | See "M3b results"; CI green on `main` (run 48855217542) |
 | M3c Messaging UI | Not started | Next |
 | M4 Collaborative documents | Not started | |
 | M5 Presence, typing and notifications | Not started | |
@@ -371,7 +371,7 @@ production interval the bound is one sweep interval plus the sweep itself.
 | 10 | `gateway-handshake.int.test.ts` › four tests named "criterion 10: …" (used twice, raced, older than 30 s, no `hello` in 5 s) |
 | 11 | `gateway-revocation.int.test.ts` › "criterion 11: within 2 s (p95 over 50 runs) with the control event" and "criterion 11: within 60 s with the control event suppressed (sweep shortened to 1 s for the test)" |
 | 12 | `gateway-revocation.int.test.ts` › "criterion 12: revoking a session closes its sockets with 4003, on every instance, and no other session's"; `apps/web/e2e/realtime.spec.ts` › three tests named "criterion 12: …" through the real auth endpoints |
-| 15 | CI job `load-probe` (`packages/testing/src/realtime-probe.ts`); never run on the development machine |
+| 15 | CI job `load-probe` (`packages/testing/src/realtime-probe.ts`); never run on the development machine. Run 48855217542: 2,000 connections of 200 users welcomed in 1.8 s and all still open after 75 s; RSS 215 MiB before, 247 MiB at the peak (about 17 KiB per connection), against the limit of 1,536 MiB |
 | 18 | `gateway-sweep.int.test.ts` › three tests named "criterion 18: …" |
 
 Deviations and choices, all recorded where they apply:
