@@ -22,6 +22,8 @@ export const SELF_SERVICE_PERMISSIONS = [
   "session.list",
   "session.revoke",
   "org.create",
+  "invitation.preview",
+  "invitation.accept",
 ] as const;
 
 export type SelfServicePermission = (typeof SELF_SERVICE_PERMISSIONS)[number];
@@ -107,8 +109,19 @@ const WORKSPACE_ROLE_SETS: Record<
 /** Roles an admin may assign and act on (PERMISSIONS §5 rule 4). */
 const ADMIN_MANAGEABLE: readonly WorkspaceRole[] = ["member", "guest"];
 
+/**
+ * Any authenticated user may create an organization, or preview and accept
+ * an invitation: holding a valid credential is the authorization, checked by
+ * the invitation service (an invalid one is 410, never a policy denial).
+ */
+const ANY_AUTHENTICATED: readonly string[] = [
+  "org.create",
+  "invitation.preview",
+  "invitation.accept",
+];
+
 function decideSelf(permission: string, facts: SelfFacts): Decision {
-  if (permission === "org.create") return ALLOW;
+  if (ANY_AUTHENTICATED.includes(permission)) return ALLOW;
   return facts.actorId === facts.ownerId ? ALLOW : deny("not_found");
 }
 

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR) |
-| Version | 1.4 (2026-12-08) — M2a: organization and workspace matrices implemented |
+| Version | 1.5 (2026-12-11) — M2b: invitation permissions implemented |
 | Related | [ADR 0005](../adr/0005-authorization-policy-module.md) · [API](../api/API.md) · [Threat model](THREAT_MODEL.md) · [Schema](../database/SCHEMA.md) |
 
 ## 1. Model
@@ -166,12 +166,15 @@ per-user grant.
 
 ### 4.4 Self-service (any authenticated user)
 
-`account.read`, `account.update`, `session.list` and `session.revoke` are
-implemented in `@syncspace/authz` since M1b (`can()`, default deny) and
-covered by its table-driven test (`packages/authz/test/policy.unit.test.ts`).
-A denial is reported as `404 NOT_FOUND`; for `session.revoke` that covers
-both an unknown session ID and another user's session (sessions are named by
-ID; the credential never leaves the server).
+Implemented in `@syncspace/authz` (`can()`, default deny) and covered by the
+table-driven test `packages/authz/test/matrix.test.ts`: `account.read`,
+`account.update`, `session.list` and `session.revoke` since M1b, `org.create`
+since M2a, `invitation.preview` and `invitation.accept` since M2b. A denial is
+reported as `404 NOT_FOUND`; for `session.revoke` that covers both an
+unknown session ID and another user's session (sessions are named by ID; the
+credential never leaves the server). For the two invitation permissions the
+policy only requires a signed-in user: the invitation service checks the
+credential, and every invalid one answers `410 INVITATION_INVALID`.
 
 | Permission | Rule |
 |---|---|
@@ -227,7 +230,7 @@ The matrix in this file is mirrored as a data table in
 `packages/authz/test/matrix.test.ts`: every permission × role × condition
 combination is one generated test case, so a permission cannot be added to the
 code without a row here, and coverage of the policy table is measured
-(NFR-017). Since M2a it covers §3, §4.1, §4.4 and §5 in 216 generated cases
+(NFR-017). Since M2b it covers §3, §4.1, §4.4 and §5 in 218 generated cases
 (every permission × every role and outsiders × the conditions above), and a
 coverage test fails when the code and the table name different permissions.
 The conversation and document permissions of §4.2 and §4.3 join it in M3 and

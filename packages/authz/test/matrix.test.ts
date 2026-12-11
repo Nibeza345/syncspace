@@ -78,13 +78,15 @@ for (const permission of ["account.read", "account.update", "session.list", "ses
     },
   );
 }
-rows.push({
-  permission: "org.create",
-  role: "any",
-  condition: "authenticated",
-  facts: { kind: "self", actorId: ME, ownerId: ME },
-  expected: "allow",
-});
+for (const permission of ["org.create", "invitation.preview", "invitation.accept"]) {
+  rows.push({
+    permission,
+    role: "any",
+    condition: "authenticated (the credential is checked by the service: 410)",
+    facts: { kind: "self", actorId: ME, ownerId: ME },
+    expected: "allow",
+  });
+}
 
 // ---- §3 organization matrix ------------------------------------------------------
 
@@ -486,6 +488,8 @@ describe("matrix coverage", () => {
           "session.list",
           "session.revoke",
           "org.create",
+          "invitation.preview",
+          "invitation.accept",
         ].includes(permission)
       ) {
         for (const role of [...W_ROLES, "none"])
