@@ -1,6 +1,6 @@
 # SyncSpace — Project Status
 
-_Last updated: 2026-12-11 (M3a complete: messaging back end; M3b, the realtime gateway, is next)_
+_Last updated: 2026-12-11 (M3b complete: the realtime gateway; M3c, the messaging UI, is next)_
 
 ## Current phase
 
@@ -8,9 +8,12 @@ _Last updated: 2026-12-11 (M3a complete: messaging back end; M3b, the realtime g
 three parts. **M3a (messaging back end) is complete**: tables, services,
 the endpoints of API §4.5 and §4.6, guest invitations with channel grants,
 and protocol events published to Redis after commit, with the
-`realtime.republish` job. Next: **M3b — the realtime gateway** (tickets,
-handshake, subscriptions, heartbeat, revocation sweep). M3c is the
-messaging UI.
+`realtime.republish` job. **M3b (the realtime gateway) is complete**:
+connection tickets, the `/ws` handshake and envelope, authorized
+subscriptions, fan-out from Redis, heartbeat, limits, close codes, drain,
+revocation on live connections, the 60 s revalidation sweep and head
+hints. Next: **M3c — the messaging UI**, which is also the first browser
+client of the gateway.
 
 **M2 — tenancy and authorization: complete.** M2a (tenancy, policy,
 audit, workspace shell; CI green, run 48074915797) and M2b (invitations and
@@ -49,8 +52,8 @@ M1 is delivered in two parts:
 | M2a Follow-ups, tenancy, authorization, audit, workspace shell | Done | CI green on `main` (run 48074915797) |
 | M2b Invitations and the join flow | Done | See "M2b results"; M2 complete |
 | M3a Messaging back end | Done | See "M3a results"; CI green on `main` (run 48808846705) |
-| M3b Realtime gateway | Not started | Next |
-| M3c Messaging UI | Not started | |
+| M3b Realtime gateway | Done | See "M3b results" |
+| M3c Messaging UI | Not started | Next |
 | M4 Collaborative documents | Not started | |
 | M5 Presence, typing and notifications | Not started | |
 | MR MVP hardening and release | Not started | MVP cut follows; ends with tag `v0.1.0` |
@@ -302,13 +305,119 @@ Deviations and choices, all recorded where they apply:
 Known limits, for M3b and MR:
 
 - A process crash between `COMMIT` and `PUBLISH` loses the event without a
-  republish job; clients recover by gap detection and resync.
+  republish job; clients recover by gap detection and resync. Since M3b the
+  gateway also sends `conversation.head` within one sweep (60 s), so a
+  conversation that then stays quiet is noticed too.
 - The per-user limit of 500 conversation memberships is checked without a
   user-level lock, so concurrent joins could exceed it by a few.
 - The J2 fragment assertion was not negative-tested (removing the script to
   watch it fail needs a rebuild).
 - `pnpm audit` reports one moderate advisory in a development-only
   dependency (esbuild inside drizzle-kit), below the CI threshold.
+
+## M3b results (2026-12-11)
+
+| Topic | Result |
+|---|---|
+| Tickets | `POST /api/v1/realtime/tickets` (API §4.9, the 48th catalogue entry): session, Origin check, `ticket` rate class (30 per minute), 32 random bytes, only the SHA-256 in Redis for 30 s with user, session and audience; `503 UNAVAILABLE` when Redis is down; the `collab` audience is refused with `422` until M4 |
+| Gateway | `apps/realtime`, `ws` 8.23.2: `/ws` on the public port (`REALTIME_PUBLIC_PORT`, 4000); health, readiness and metrics on the private port (`REALTIME_PORT`, 4001). Origin allowlist on upgrade, `hello` within 5 s, ticket redeemed atomically, session row read, `welcome` with the negotiated version |
+| Subscriptions | `conversation:`, `workspace:` and `user:` topics, each decided by `@syncspace/authz` from one batched PostgreSQL read; every refusal is `NOT_FOUND`. Authorize, subscribe in Redis, then read again, so a revocation between the two reads cannot be missed |
+| Fan-out | One Redis subscriber connection per instance, channels reference-counted; two instances behind only Redis behave as one; a consumer past 1 MiB buffered is terminated |
+| Revocation | Every M3a control event acts on live sockets; `session.revoked` is published by the auth front door (sign-out, session revocation, password change) and closes sockets with `4003` |
+| Sweep | Every 60 s per connection, three statements whatever the subscription count; first sweep staggered; a session's expiry closes the socket at the expiry |
+| Head hints | `conversation.head { conversationId, lastSequence }` on subscribe and at each sweep when the database head is ahead of what the connection was sent (ADR 0009, refinement made in M3b) |
+| Operations | Drain: `server.draining`, 10 s, `1001`, exit 0. `/readyz` checks PostgreSQL, Redis and the subscriber. On a Redis reconnect the subscriber resubscribes and every connection is swept at once. Metrics are plain functions, served as JSON at `/metrics` on the private port |
+| CI | New `load-probe` job (one gateway, 2,000 authenticated idle connections, RSS limit 1.5 GB) and a WebSocket handshake smoke test against the realtime container image |
+
+**The sweep**, per connection (`packages/db/src/realtime.ts`,
+`apps/realtime/src/sweeps/revalidate.ts`), always these three statements
+(one when the connection holds no workspace or conversation topic):
+
+1. `select user_id, expires_at from sessions where id = $1 limit 1`.
+2. `workspaces` joined to `organizations`, left-joined to the user's
+   `workspace_members` and `organization_members` rows,
+   `where workspaces.id in (…)`, live rows only.
+3. `conversations` joined to `workspaces` and `organizations`, left-joined
+   to the user's `workspace_members` and `conversation_members` rows,
+   `where conversations.id in (…)`, returning `last_sequence` too.
+
+Measured on the development machine (30 rounds each, read functions only):
+
+| Subscriptions | Statements | p50 | p95 | max |
+|---|---|---|---|---|
+| 1 | 3 | 4.7 ms | 6.2 ms | 6.5 ms |
+| 50 | 3 | 5.9 ms | 7.9 ms | 8.5 ms |
+| 500 | 3 | 16.3 ms | 20.0 ms | 20.3 ms |
+
+A real gateway sweeping one connection with 501 subscriptions reported
+27 ms for its last sweep (maximum 120 ms, the first one).
+
+**Revocation timing** (criterion 11, 50 runs each, development machine):
+
+| Case | p50 | p95 | max |
+|---|---|---|---|
+| Control event delivered | 33 ms | 52 ms | 58 ms |
+| Control event suppressed, sweep shortened to 1 s for the test | 717 ms | 1,259 ms | 1,400 ms |
+
+The second case proves the mechanism, not the 60 s figure: with the
+production interval the bound is one sweep interval plus the sweep itself.
+
+**M3 criteria in scope for M3b**, each with its test:
+
+| Criterion | Test |
+|---|---|
+| 6 (server half) | `gateway-delivery.int.test.ts` › "criterion 6: with the Redis publish failed for one message, recipients still receive it through the republish job, exactly once". "No duplicate is rendered" is a client property and is M3c's |
+| 9 | `gateway-subscriptions.int.test.ts` › "criterion 9: a private channel the user is not in, a conversation in another workspace and a public channel as a guest non-member each return NOT_FOUND and deliver no events" |
+| 10 | `gateway-handshake.int.test.ts` › four tests named "criterion 10: …" (used twice, raced, older than 30 s, no `hello` in 5 s) |
+| 11 | `gateway-revocation.int.test.ts` › "criterion 11: within 2 s (p95 over 50 runs) with the control event" and "criterion 11: within 60 s with the control event suppressed (sweep shortened to 1 s for the test)" |
+| 12 | `gateway-revocation.int.test.ts` › "criterion 12: revoking a session closes its sockets with 4003, on every instance, and no other session's"; `apps/web/e2e/realtime.spec.ts` › three tests named "criterion 12: …" through the real auth endpoints |
+| 15 | CI job `load-probe` (`packages/testing/src/realtime-probe.ts`); never run on the development machine |
+| 18 | `gateway-sweep.int.test.ts` › three tests named "criterion 18: …" |
+
+Deviations and choices, all recorded where they apply:
+
+| Deviation or choice | Reason | Recorded in |
+|---|---|---|
+| `conversation.head` is a new server event | A publish that is lost with no republish job, into a conversation that then stays quiet, was invisible to gap detection | REALTIME_PROTOCOL §6.2, §9, §10.3 and §17, ADR 0009 |
+| Two listening ports | Health, readiness and metrics must not be reachable through the public listener | ARCHITECTURE §3 and §11.4, API §4.10 |
+| The per-user connection cap (10) is per instance | A global cap would need shared state for a limit that only bounds memory; with N instances a user can hold 10 × N | REALTIME_PROTOCOL §11, THREAT_MODEL R-9 |
+| An oversized client frame is closed `4009` before it is parsed; the 16 KiB limit applies to client frames only | `ws` rejects it before the payload is assembled, so nothing reaches the JSON parser; a message event with a 4,000-character body can itself exceed 16 KiB | REALTIME_PROTOCOL §4, §11 |
+| A rate-limited frame is not parsed, so its `error` carries no `re` | Parsing what is being refused would spend the work the limit exists to save | REALTIME_PROTOCOL §5, §7, §11 |
+| `typing.*` and `presence.set` are answered `UNKNOWN_EVENT` | Presence and typing are M5 | REALTIME_PROTOCOL §5 |
+| A guest on a workspace topic receives `workspace.updated` and membership events about themselves only | Relaying events about the users visible to a guest would need a query per event per guest | REALTIME_PROTOCOL §6.3 |
+| On close `4003` a client requests a ticket once before going to sign-in | The tab that changed the password holds a valid new session | REALTIME_PROTOCOL §7, §13 |
+| `session.revoked` carries a `reason`, and is derived by comparing the user's session IDs before and after the Better Auth call | The gateway tells the socket why (`session.expired`) before `4003`; Better Auth does not report which sessions it removed | REALTIME_PROTOCOL §6.5, §9 |
+| `/metrics` on the private port is unauthenticated | It is reachable only inside the deployment network | THREAT_MODEL R-10 |
+
+How some requirements were tested, where the test is not the literal event:
+
+- **Redis restart mid-stream** is simulated with a TCP proxy between one
+  gateway and Redis that severs and restores the connection, so the shared
+  Redis of the other parallel tests is not restarted.
+- **A ticket older than 30 s** is tested with a shortened lifetime, plus an
+  assertion that a real ticket's Redis TTL is between 29 and 30 s.
+- **The suppressed control event and the lost `session.revoked`** use
+  `REALTIME_SWEEP_INTERVAL_MS=1000`; the variable only accepts values up to
+  the documented 60 s.
+- **The skipped publish** asserts the head hint and then reads the change
+  through the `syncMessages` service, not through HTTP.
+- **The 200-message delivery test through the REST API** (E2E) uses 10
+  senders of 20 sequential messages each; the integration test interleaves
+  200 through the service layer.
+
+Findings and known limits, for M3c and MR:
+
+- **`web` answers `500` under a burst of simultaneous sends.** 200 `POST`s
+  issued at the same instant against one `web` process produced 111
+  responses of `500` ("timeout exceeded when trying to connect"): the pool
+  holds 10 connections and a request waits 2 s for one. This is M3a
+  behaviour, unchanged here. It should become `503` with `Retry-After`, or
+  the wait should be longer; decide in MR with the load test.
+- The integration suites run in parallel against one PostgreSQL with 100
+  connections; the gateway tests keep their own pool at 5 for that reason.
+- The gateway has no browser client yet, so reconnect back-off, gap
+  detection and resync are specified but not exercised end to end (M3c).
+- `pnpm audit` still reports the moderate esbuild advisory noted in M3a.
 
 ## Decisions
 
@@ -361,7 +470,7 @@ Each has an owner (the developer) and a milestone; none blocks starting M1.
 | Hocuspocus 4 attaches to a shared HTTP server; provider fetches a fresh ticket per reconnect | Library integration details | M4, first task | Second port in the same process |
 | `@hocuspocus/extension-redis` works across two instances alongside `ioredis` 6 | Extension pins `ioredis` 5.6 | MR | Route `/collab` by document ID |
 | An update that pushes a document over 5 MiB can actually be rejected | By the time the server sees the size, Yjs has already merged the update into the in-memory document; a CRDT update cannot simply be un-applied | M4 spike, before feature work | Stop persisting the document, switch it to read-only for everyone, raise an alert; the last stored state under the limit stays valid |
-| The 60 s revalidation sweep uses batched queries per connection | A per-subscription query would cost up to 500 queries per connection per minute | M3 | Required design, not optional: one query for the session, one set-based query for all conversation subscriptions, one for workspace subscriptions. Record the measured cost for a connection with 500 subscriptions |
+| The 60 s revalidation sweep uses batched queries per connection | Settled in M3b: three statements for 1, 50 and 500 subscriptions; 500 subscriptions cost about 16 ms (p50) on the development machine. See "M3b results" | Done | None needed |
 
 ## Open defects
 
@@ -399,16 +508,19 @@ None blocks M1 – M5.
 
 ## Next task
 
-**M3b — the realtime gateway** (`apps/realtime`): connection tickets
-(API §4.9), the `/ws` handshake and envelope, subscribe with per-topic
-authorization through `@syncspace/authz`, relaying the Redis channels that
-`web` publishes since M3a, heartbeat, limits and close codes, control
-events and the 60 s revalidation sweep (batched queries; record the cost
-for 500 subscriptions), and `session.revoked`. Then M3c: the messaging UI.
+**M3c — the messaging UI** (`apps/web`): the first browser client of the
+gateway (ticket, `hello`, subscribe, heartbeat, reconnect with back-off and
+a fresh ticket per attempt), the conversation list with unread counts, the
+message list with optimistic sends keyed by `clientMessageId`, edit and
+delete, gap detection with the sync endpoint, `conversation.head` handling
+and `409 SYNC_RESET_REQUIRED` recovery. It closes ROADMAP M3 criteria 1, 2,
+5, 7, 8 and 14, and the client half of criterion 6.
 
-Read first: `CLAUDE.md`, ROADMAP M3 (criteria 9–12, 15, 18), ADR 0007,
-0008 and 0011, REALTIME_PROTOCOL §1–§11 and §13–§15, API §4.9,
-`packages/contracts/src/realtime/v1/events.ts`.
+Read first: `CLAUDE.md`, ROADMAP M3, REALTIME_PROTOCOL §3, §7, §10 and §13,
+ADR 0009 (with the M3b refinement), API §4.5, §4.6 and §4.9,
+`packages/contracts/src/realtime/v1/`, `packages/testing/src/realtime-client.ts`
+(a working reference client).
 
 Before starting: `docker compose -f infra/docker/compose.yaml up -d --wait`
-and `pnpm db:migrate`. E2E on this machine: `--workers=2`.
+and `pnpm db:migrate`. E2E on this machine: `--workers=2`. The load probe
+runs in CI only.
