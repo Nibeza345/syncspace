@@ -21,6 +21,7 @@
     "@syncspace/contracts": "workspace:*",
     "@syncspace/core": "workspace:*",
     "@syncspace/db": "workspace:*",
+    "@syncspace/jobs": "workspace:*",
     "@syncspace/observability": "workspace:*",
     "better-auth": "1.7.29",
     "next": "16.5.0",

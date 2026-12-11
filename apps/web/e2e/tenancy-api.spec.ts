@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { ENDPOINTS, type EndpointSpec } from "@syncspace/contracts";
 import {
@@ -33,15 +34,21 @@ async function send(
 
 /**
  * Cross-tenant negatives, generated from the endpoint catalogue (THREAT_MODEL
- * M-35, ROADMAP M2 criterion 3): for every organization- and workspace-scoped
- * endpoint, a user from another organization, and a member of the same
- * organization who is not in the workspace, get 404 with a body identical to
- * the one for an unknown ID.
+ * M-35, ROADMAP M2 criterion 3): for every organization-, workspace- and
+ * conversation-scoped endpoint, a user from another organization, and a
+ * member of the same organization who is not in the workspace, get 404 with
+ * a body identical to the one for an unknown ID. For conversation-scoped
+ * endpoints, a workspace member outside a private channel, and a guest
+ * outside a public channel, get the same 404 (PERMISSIONS §4.2).
  */
 test.describe("cross-tenant access (generated from ENDPOINTS)", () => {
   let victim: Tenant;
   let victimMemberId: string;
   let victimInvitationId: string;
+  /** A private channel of the victim workspace, with one message. */
+  let victimPrivate: { conversationId: string; messageId: string };
+  /** A public channel of the victim workspace, with one message. */
+  let victimPublic: { conversationId: string; messageId: string };
 
   test.beforeAll(async () => {
     const owner = await signedInUser("victim-owner");
@@ -56,13 +63,29 @@ test.describe("cross-tenant access (generated from ENDPOINTS)", () => {
     const member = await signedInUser("victim-member");
     victimMemberId = member.userId;
     await seedMember(victim.organizationId, victim.workspaceId, member.userId, "member");
+    const channelWithMessage = async (name: string, visibility: "public" | "private") => {
+      const channel = await owner.client.post(`/api/v1/workspaces/${victim.workspaceId}/channels`, {
+        data: { name, visibility },
+      });
+      expect(channel.status()).toBe(201);
+      const conversationId = (await channel.json()).data.id as string;
+      const message = await owner.client.post(`/api/v1/conversations/${conversationId}/messages`, {
+        data: { clientMessageId: randomUUID(), body: "Victim's message" },
+      });
+      expect(message.status()).toBe(201);
+      return { conversationId, messageId: (await message.json()).data.id as string };
+    };
+    victimPrivate = await channelWithMessage("victim-private", "private");
+    victimPublic = await channelWithMessage("victim-public", "public");
   });
 
   const scoped = ENDPOINTS.filter((spec) => spec.scope !== "account");
 
   test("the catalogue has every tenant-scoped endpoint", () => {
-    // 9 organization-scoped; 12 workspace-scoped, 3 of them invitations (M2b).
-    expect(scoped.length).toBe(21);
+    // 9 organization-scoped; 16 workspace-scoped (3 invitations in M2b, 4
+    // conversation lists and creation in M3a); 16 conversation-scoped (M3a).
+    expect(scoped.length).toBe(41);
+    expect(scoped.filter((spec) => spec.scope === "conversation")).toHaveLength(16);
   });
 
   for (const spec of scoped) {
@@ -75,6 +98,7 @@ test.describe("cross-tenant access (generated from ENDPOINTS)", () => {
         workspaceId: victim.workspaceId,
         userId: victimMemberId,
         invitationId: victimInvitationId,
+        ...victimPrivate,
       };
       const foreign = await send(outsider.client, spec, real);
       const unknown = await send(outsider.client, spec, {});
@@ -84,6 +108,8 @@ test.describe("cross-tenant access (generated from ENDPOINTS)", () => {
           workspaceId: "not-an-id",
           userId: "x",
           invitationId: "x",
+          conversationId: "not-an-id",
+          messageId: "x",
         }),
         { method: spec.method, ...(spec.exampleBody ? { data: spec.exampleBody } : {}) },
       );
@@ -94,7 +120,21 @@ test.describe("cross-tenant access (generated from ENDPOINTS)", () => {
       expect(await errorWithoutRequestId(foreign)).toEqual(expected);
       expect(await errorWithoutRequestId(malformed)).toEqual(expected);
 
-      if (spec.scope === "workspace") {
+      if (spec.scope === "conversation") {
+        // Same workspace, outside a private channel; a guest outside a public one.
+        const insider = await signedInUser("insider");
+        await seedMember(victim.organizationId, victim.workspaceId, insider.userId, "member");
+        const hidden = await send(insider.client, spec, real);
+        expect(hidden.status(), "member outside a private channel").toBe(404);
+        expect(await errorWithoutRequestId(hidden)).toEqual(expected);
+        const guest = await signedInUser("guest");
+        await seedMember(victim.organizationId, victim.workspaceId, guest.userId, "guest");
+        const preview = await send(guest.client, spec, { ...real, ...victimPublic });
+        expect(preview.status(), "guest outside a public channel").toBe(404);
+        expect(await errorWithoutRequestId(preview)).toEqual(expected);
+      }
+
+      if (spec.scope === "workspace" || spec.scope === "conversation") {
         // Same organization, not in the workspace: still 404 (claim aside,
         // which an organization member who is not an owner also cannot see).
         const colleague = await signedInUser("colleague");

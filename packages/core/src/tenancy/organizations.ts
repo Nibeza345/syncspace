@@ -52,6 +52,12 @@ import {
 } from "@syncspace/db";
 import { type ServiceContext, decodeCursor, pageOf } from "../context.js";
 import { DomainError, denial, isUniqueViolation, notFound } from "../errors.js";
+import { transactionWithEvents } from "../events.js";
+import {
+  createDefaultChannel,
+  endConversationMemberships,
+  joinDefaultChannel,
+} from "../messaging/membership.js";
 import { auditEntryView, recordAudit } from "./audit.js";
 import { slugTaken, workspaceView } from "./workspaces.js";
 
@@ -137,7 +143,7 @@ export async function createOrganization(
   const decision = canSelf(ctx.actor, "org.create", { ownerId: userId });
   if (!decision.allowed) throw denial(decision.reason, "organization");
   try {
-    return await ctx.db.transaction(async (tx) => {
+    return await transactionWithEvents(ctx, async (tx, emit) => {
       // Serializes this user's creations so the per-creator limit holds.
       await lockUser(tx, userId);
       if ((await countOrganizationsCreatedBy(tx, userId)) >= LIMITS.organizationsPerCreator) {
@@ -168,6 +174,9 @@ export async function createOrganization(
         createdBy: userId,
       });
       await insertWorkspaceMember(tx, { workspaceId, userId, role: "owner" });
+      // The default channel (API §4.2); the creator joins it.
+      await createDefaultChannel(tx, workspaceId, userId);
+      await joinDefaultChannel(tx, emit, { workspaceId, userId, addedBy: null });
       await recordAudit(tx, {
         organizationId,
         workspaceId: null,
@@ -282,10 +291,17 @@ export async function updateOrganization(
 }
 
 export async function deleteOrganization(ctx: ServiceContext, organizationId: string) {
-  await ctx.db.transaction(async (tx) => {
+  await transactionWithEvents(ctx, async (tx, emit) => {
     await lock(tx, organizationId);
     await require(tx, ctx.actor.userId, "org.delete", { organizationId });
+    const live = await listOrganizationWorkspaces(tx, organizationId, ctx.actor.userId, {
+      memberOnly: false,
+    });
     await softDeleteOrganization(tx, organizationId);
+    // Every live connection to its workspaces is revoked (REALTIME_PROTOCOL §9).
+    for (const workspace of live) {
+      emit({ scope: "control", t: "workspace.revoked_all", d: { workspaceId: workspace.id } });
+    }
     await recordAudit(tx, {
       organizationId,
       workspaceId: null,
@@ -358,7 +374,8 @@ export async function removeOrganizationMember(
   organizationId: string,
   userId: string,
 ): Promise<void> {
-  await ctx.db.transaction(async (tx) => {
+  await transactionWithEvents(ctx, async (tx, emit) => {
+    // LOCK ORDER: organization → its workspaces (ascending) → conversations (ascending).
     await lock(tx, organizationId);
     const facts = await require(tx, ctx.actor.userId, "org.member.remove", {
       organizationId,
@@ -375,8 +392,31 @@ export async function removeOrganizationMember(
         );
       }
     }
+    await endConversationMemberships(tx, emit, {
+      workspaceIds,
+      organizationId,
+      userId,
+      actorId: ctx.actor.userId,
+    });
     const removed = await deleteWorkspaceMembershipsInOrganization(tx, organizationId, userId);
     for (const membership of removed) {
+      emit({
+        scope: "workspace",
+        workspaceId: membership.workspaceId,
+        t: "member.removed",
+        d: { workspaceId: membership.workspaceId, userId },
+      });
+      emit({
+        scope: "user",
+        userId,
+        t: "workspace.access_revoked",
+        d: { workspaceId: membership.workspaceId, reason: "removed" },
+      });
+      emit({
+        scope: "control",
+        t: "workspace.access_revoked",
+        d: { workspaceId: membership.workspaceId, userId },
+      });
       await recordAudit(tx, {
         organizationId,
         workspaceId: membership.workspaceId,
@@ -424,7 +464,7 @@ export async function createWorkspaceIn(
   input: CreateWorkspaceRequest,
 ): Promise<WorkspaceDetail> {
   try {
-    return await ctx.db.transaction(async (tx) => {
+    return await transactionWithEvents(ctx, async (tx, emit) => {
       await lock(tx, organizationId);
       await require(tx, ctx.actor.userId, "org.workspace.create", { organizationId });
       if (
@@ -450,6 +490,12 @@ export async function createWorkspaceIn(
         createdBy: ctx.actor.userId,
       });
       await insertWorkspaceMember(tx, { workspaceId, userId: ctx.actor.userId, role: "owner" });
+      await createDefaultChannel(tx, workspaceId, ctx.actor.userId);
+      await joinDefaultChannel(tx, emit, {
+        workspaceId,
+        userId: ctx.actor.userId,
+        addedBy: null,
+      });
       await recordAudit(tx, {
         organizationId,
         workspaceId,

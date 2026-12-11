@@ -1,5 +1,6 @@
 import {
   checkWorkspace,
+  joinsDefaultChannel,
   seesMemberEmails,
   seesRestrictedMemberList,
   type WorkspaceFacts,
@@ -27,11 +28,14 @@ import {
   softDeleteWorkspace,
   type Transaction,
   updateWorkspace as updateWorkspaceRow,
+  usersSharingConversationsWith,
   type WorkspaceMemberRow,
   type WorkspaceRow,
 } from "@syncspace/db";
 import { type ServiceContext, decodeCursor, pageOf } from "../context.js";
 import { DomainError, denial, isUniqueViolation, notFound } from "../errors.js";
+import { type Emit, transactionWithEvents } from "../events.js";
+import { endConversationMemberships, joinDefaultChannel } from "../messaging/membership.js";
 import { auditEntryView, recordAudit } from "./audit.js";
 
 /**
@@ -107,7 +111,7 @@ export async function updateWorkspace(
   changes: UpdateWorkspaceRequest,
 ): Promise<WorkspaceDetail> {
   try {
-    return await ctx.db.transaction(async (tx) => {
+    return await transactionWithEvents(ctx, async (tx, emit) => {
       await lock(tx, workspaceId);
       const facts = await require(tx, ctx.actor.userId, "workspace.update", { workspaceId });
       const before = await findWorkspace(tx, workspaceId);
@@ -132,7 +136,22 @@ export async function updateWorkspace(
           after: { name: changes.name ?? before.name, slug: changes.slug ?? before.slug },
         },
       });
-      return detail(tx, workspaceId, facts);
+      const result = await detail(tx, workspaceId, facts);
+      emit({
+        scope: "workspace",
+        workspaceId,
+        t: "workspace.updated",
+        d: {
+          workspace: {
+            id: result.id,
+            organizationId: result.organizationId,
+            name: result.name,
+            slug: result.slug,
+            createdAt: result.createdAt,
+          },
+        },
+      });
+      return result;
     });
   } catch (error) {
     if (isUniqueViolation(error)) throw slugTaken();
@@ -147,10 +166,11 @@ export function slugTaken(): DomainError {
 }
 
 export async function deleteWorkspace(ctx: ServiceContext, workspaceId: string): Promise<void> {
-  await ctx.db.transaction(async (tx) => {
+  await transactionWithEvents(ctx, async (tx, emit) => {
     await lock(tx, workspaceId);
     const facts = await require(tx, ctx.actor.userId, "workspace.delete", { workspaceId });
     await softDeleteWorkspace(tx, workspaceId);
+    emit({ scope: "control", t: "workspace.revoked_all", d: { workspaceId } });
     await recordAudit(tx, {
       organizationId: facts.organizationId,
       workspaceId,
@@ -168,10 +188,12 @@ export async function claimWorkspace(
   ctx: ServiceContext,
   workspaceId: string,
 ): Promise<WorkspaceDetail> {
-  return ctx.db.transaction(async (tx) => {
+  return transactionWithEvents(ctx, async (tx, emit) => {
     await lock(tx, workspaceId);
     const facts = await require(tx, ctx.actor.userId, "org.workspace.claim", { workspaceId });
     const previousRole = await makeWorkspaceOwner(tx, workspaceId, ctx.actor.userId);
+    // An owner belongs in the default channel (idempotent if already there).
+    await joinDefaultChannel(tx, emit, { workspaceId, userId: ctx.actor.userId, addedBy: null });
     await recordAudit(tx, {
       organizationId: facts.organizationId,
       workspaceId,
@@ -182,15 +204,78 @@ export async function claimWorkspace(
       metadata: { previousRole, role: "owner" },
     });
     const after = await require(tx, ctx.actor.userId, "workspace.read", { workspaceId });
-    return detail(tx, workspaceId, after);
+    const result = await detail(tx, workspaceId, after);
+    if (previousRole === null) {
+      await announceJoined(tx, emit, workspaceId, ctx.actor.userId);
+      emit({
+        scope: "user",
+        userId: ctx.actor.userId,
+        t: "workspace.joined",
+        d: { workspace: result },
+      });
+    } else {
+      // Also sent when they were an owner already: a harmless re-check.
+      announceRoleChange(emit, workspaceId, ctx.actor.userId, "owner");
+    }
+    return result;
   });
 }
 
+/** `member.joined` on the workspace topic (no email, no per-viewer actions). */
+export async function announceJoined(
+  tx: Transaction,
+  emit: Emit,
+  workspaceId: string,
+  userId: string,
+): Promise<void> {
+  const row = await getWorkspaceMember(tx, workspaceId, userId);
+  if (row === null) return;
+  emit({
+    scope: "workspace",
+    workspaceId,
+    t: "member.joined",
+    d: {
+      workspaceId,
+      member: {
+        user: { id: row.userId, name: row.name, image: row.image },
+        role: row.role,
+        joinedAt: row.joinedAt.toISOString(),
+      },
+    },
+  });
+}
+
+function announceRoleChange(emit: Emit, workspaceId: string, userId: string, role: WorkspaceRole) {
+  emit({ scope: "workspace", workspaceId, t: "member.updated", d: { workspaceId, userId, role } });
+  emit({ scope: "user", userId, t: "workspace.role_changed", d: { workspaceId, role } });
+  emit({ scope: "control", t: "workspace.role_changed", d: { workspaceId, userId } });
+}
+
+/** The events for a workspace membership that ended (removal or leave). */
+function announceMembershipEnded(
+  emit: Emit,
+  workspaceId: string,
+  userId: string,
+  reason: "removed" | "left",
+) {
+  emit({ scope: "workspace", workspaceId, t: "member.removed", d: { workspaceId, userId } });
+  emit({ scope: "user", userId, t: "workspace.access_revoked", d: { workspaceId, reason } });
+  emit({ scope: "control", t: "workspace.access_revoked", d: { workspaceId, userId } });
+}
+
 export async function leaveWorkspace(ctx: ServiceContext, workspaceId: string): Promise<void> {
-  await ctx.db.transaction(async (tx) => {
+  await transactionWithEvents(ctx, async (tx, emit) => {
+    // LOCK ORDER: workspace → the leaver's conversations (ascending).
     await lock(tx, workspaceId);
     const facts = await require(tx, ctx.actor.userId, "workspace.leave", { workspaceId });
+    await endConversationMemberships(tx, emit, {
+      workspaceIds: [workspaceId],
+      organizationId: facts.organizationId,
+      userId: ctx.actor.userId,
+      actorId: ctx.actor.userId,
+    });
     await deleteWorkspaceMember(tx, workspaceId, ctx.actor.userId);
+    announceMembershipEnded(emit, workspaceId, ctx.actor.userId, "left");
     await recordAudit(tx, {
       organizationId: facts.organizationId,
       workspaceId,
@@ -222,9 +307,10 @@ export async function listMembers(
     role: query.role,
     namePrefix: query.query,
     // Guests see only people they share a conversation or document with
-    // (PERMISSIONS §4.1). Conversations and documents arrive in M3 and M4;
-    // until then that set is the guest alone.
-    onlyUserIds: seesRestrictedMemberList(facts) ? [ctx.actor.userId] : undefined,
+    // (PERMISSIONS §4.1). Documents arrive in M4; until then, conversations.
+    onlyUserIds: seesRestrictedMemberList(facts)
+      ? await usersSharingConversationsWith(ctx.db, workspaceId, ctx.actor.userId)
+      : undefined,
   });
   const page = pageOf(rows, query.limit, (row) => row.userId);
   return { data: page.items.map((row) => memberView(row, facts)), nextCursor: page.nextCursor };
@@ -236,7 +322,7 @@ export async function updateMemberRole(
   userId: string,
   role: WorkspaceRole,
 ): Promise<WorkspaceMember> {
-  return ctx.db.transaction(async (tx) => {
+  return transactionWithEvents(ctx, async (tx, emit) => {
     await lock(tx, workspaceId);
     const facts = await require(tx, ctx.actor.userId, "member.role.update", {
       workspaceId,
@@ -255,6 +341,12 @@ export async function updateMemberRole(
         targetId: userId,
         metadata: { from: previous, to: role },
       });
+      // Promoting a guest adds them to the default channel (PERMISSIONS §5).
+      // A demoted member keeps their channels; guests may stay in it.
+      if (previous !== null && !joinsDefaultChannel(previous) && joinsDefaultChannel(role)) {
+        await joinDefaultChannel(tx, emit, { workspaceId, userId, addedBy: ctx.actor.userId });
+      }
+      announceRoleChange(emit, workspaceId, userId, role);
     }
     // Recompute the actions with the facts after the change.
     const after = await require(tx, ctx.actor.userId, "member.list", { workspaceId });
@@ -269,13 +361,21 @@ export async function removeMember(
   workspaceId: string,
   userId: string,
 ): Promise<void> {
-  await ctx.db.transaction(async (tx) => {
+  await transactionWithEvents(ctx, async (tx, emit) => {
+    // LOCK ORDER: workspace → the target's conversations (ascending).
     await lock(tx, workspaceId);
     const facts = await require(tx, ctx.actor.userId, "member.remove", {
       workspaceId,
       targetUserId: userId,
     });
+    await endConversationMemberships(tx, emit, {
+      workspaceIds: [workspaceId],
+      organizationId: facts.organizationId,
+      userId,
+      actorId: ctx.actor.userId,
+    });
     await deleteWorkspaceMember(tx, workspaceId, userId);
+    announceMembershipEnded(emit, workspaceId, userId, "removed");
     await recordAudit(tx, {
       organizationId: facts.organizationId,
       workspaceId,

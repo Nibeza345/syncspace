@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M3–M5) |
-| Version | Protocol version 1 · document 1.0 (2026-12-07) |
+| Version | Protocol version 1 · document 1.1 (2026-12-11) — M3a: §6.5 publishing implemented in `web` |
 | Related | [ADR 0007](../adr/0007-ws-gateway-and-event-envelope.md) · [ADR 0008](../adr/0008-realtime-connection-tickets.md) · [ADR 0009](../adr/0009-message-ordering.md) · [ADR 0010](../adr/0010-collaborative-documents.md) · [API](API.md) |
 
 ## 1. Overview
@@ -187,7 +187,7 @@ applying an event is an upsert.
 |---|---|---|
 | `presence.snapshot` | `{ "workspaceId", "users": [ { "userId", "status": "online" } ] }` — only users who are `online` or `away`; everyone else is offline | Sent to the subscribing connection right after a successful workspace subscribe |
 | `presence.changed` | `{ "workspaceId", "userId", "status": "away" }` — `online`, `away` or `offline` | A user's aggregate status changes |
-| `member.joined` | `{ "workspaceId", "member": WorkspaceMember }` (no email) | Invitation accepted or workspace claimed |
+| `member.joined` | `{ "workspaceId", "member": { "user": User, "role", "joinedAt" } }` — a WorkspaceMember without `email` and without `actions` (those depend on the viewer) | Invitation accepted or workspace claimed |
 | `member.updated` | `{ "workspaceId", "userId", "role": "admin" }` | Role change |
 | `member.removed` | `{ "workspaceId", "userId" }` | Removal or leave |
 | `channel.created` | `{ "conversation": Conversation }` | A public channel is created. Private channels are never announced on the workspace topic; their members learn of them through `conversation.joined` |
@@ -213,6 +213,34 @@ to them (`member.list` rule); the gateway filters per connection.
 | `workspace.role_changed` | `{ "workspaceId", "role": "guest" }` | The user's own role changed; the client refetches its conversation list |
 | `document.access_changed` | `{ "documentId", "access": "viewer" }` — `manager`, `editor`, `viewer` or `none` | The user's effective access to a document changed |
 | `session.expired` | `{ "reason": "revoked" }` — `revoked`, `expired`, `password_changed` | Sent immediately before close `4003` |
+
+### 6.5 Publishing (M3a)
+
+`web` publishes every event of §6.2–§6.4 and every control event of §9 that
+a committed change produces, **after the commit**, to these Redis pub/sub
+channels; the gateway (M3b) relays topic events unchanged:
+
+| Redis channel | Carries |
+|---|---|
+| `rt:conv:{conversationId}` | §6.2 events of that conversation (`message.*` with `seq` = the message's `updatedSequence`) |
+| `rt:ws:{workspaceId}` | §6.3 events of that workspace (presence arrives with the gateway) |
+| `rt:user:{userId}` | §6.4 events for that user (notification events arrive in M5) |
+| `rt:control` | §9 control events, without `topic` |
+
+The message is the §4 envelope as JSON, its payload validated with the
+contract schema of `@syncspace/contracts` (`toWire`), which also strips
+fields the topic may not carry. A service collects events while its
+transaction runs and hands them to the publisher only once `COMMIT` has
+returned; a refused or rolled-back change publishes nothing. Publishing
+never fails a request: if a sequenced event cannot be published, `web`
+enqueues one `realtime.republish` job per conversation (IDs and the lowest
+failed `seq` only), and the worker re-publishes, from current database
+state, every message of that conversation with `updatedSequence` at or
+after it (at most 500; clients that are further behind resync, §10.3).
+Subscribers ignore a `seq` they already have (§14). Unsequenced events are
+not re-published; clients recover them by refetching on reconnect, and the
+60 s sweep re-checks access. Private channels never appear on a workspace
+topic. `session.revoked` is published from M3b, with the gateway.
 
 ## 7. Acknowledgement and error semantics
 

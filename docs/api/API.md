@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Design for MVP (M1–M5, MR) |
-| Version | 1.6 (2026-12-11) — M2b: §4.4 invitations implemented; AuditEntry names |
+| Version | 1.7 (2026-12-11) — M3a: §4.5 conversations and §4.6 messages implemented; guest invitations with channels (§4.4) |
 | Related | [ADR 0003](../adr/0003-rest-api-and-zod-contracts.md) · [Permissions](../security/PERMISSIONS.md) · [Schema](../database/SCHEMA.md) · [Realtime protocol](REALTIME_PROTOCOL.md) |
 
 ## 1. Conventions
@@ -285,23 +285,32 @@ credentials, and credentials of a soft-deleted workspace or organization, all
 answer the same `410 INVITATION_INVALID` with the same message (bodies differ
 only in `requestId`). A credential of the wrong shape is a 410, not a 422.
 
-**Guests.** In M2b invitations grant the role `member` only: `role: "guest"`
-returns `422 VALIDATION_FAILED` with `details.fields.role` "Guest
-invitations arrive with channels…", and `channelIds` is not accepted. Guest
-invitations, channel grants and joining the default channel arrive with
-channels in M3.
+**Guests (M3a, FR-014).** A guest invitation must name 1–50 distinct
+`channelIds`; a member invitation must not name any (`422
+VALIDATION_FAILED`, `details.fields.channelIds`). Each channel must be a
+live, unarchived channel of this workspace that the inviter may add members
+to (`channel.member.add`: a member of it, or an owner/admin for a public
+channel); otherwise the answer is the same `422` on `channelIds`, which does
+not say which rule failed, so a private channel's existence is not revealed.
+The checks run under the workspace row lock with the channels locked in
+ascending ID (ARCHITECTURE §8.1). On acceptance a member joins the default
+channel; a guest joins the granted channels that are still live and
+unarchived, and never the default channel. If none of a guest invitation's
+channels remain, acceptance answers `410 INVITATION_INVALID` and consumes no
+use. Creating a workspace, and an organization owner claiming one, also join
+the default channel.
 
 | Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
 |---|---|---|---|---|---|---|---|---|
-| POST | `/workspaces/{workspaceId}/invitations` | Session | `invitation.create` | `{ "role": "member", "expiresInHours"?: 1–720 (default 168), "maxUses"?: 1–100 (default 1) }` | `201 { "data": { "invitation": Invitation, "url": "https://app.example.test/invite#FAKE-INVITE-CREDENTIAL" } }` — the only time the link is returned. Audited (`invitation.created`; no credential, no hash) | `NOT_FOUND`, `FORBIDDEN`, `VALIDATION_FAILED` (guest), `LIMIT_REACHED` (50 active invitations per workspace, checked under the workspace row lock) | `invitations`, `audit_log` | `admin` |
+| POST | `/workspaces/{workspaceId}/invitations` | Session | `invitation.create` | `{ "role": "member" \| "guest", "channelIds"?: ["uuid"] (guests: required, 1–50; members: not allowed), "expiresInHours"?: 1–720 (default 168), "maxUses"?: 1–100 (default 1) }` | `201 { "data": { "invitation": Invitation, "url": "https://app.example.test/invite#FAKE-INVITE-CREDENTIAL" } }` — the only time the link is returned. Audited (`invitation.created`; no credential, no hash) | `NOT_FOUND`, `FORBIDDEN`, `VALIDATION_FAILED` (`channelIds`), `LIMIT_REACHED` (50 active invitations per workspace, checked under the workspace row lock) | `invitations`, `invitation_channels`, `conversations`, `conversation_members`, `audit_log` | `admin` |
 | GET | `/workspaces/{workspaceId}/invitations` | Session | `invitation.list` | cursor; `status?` = `active`, `expired`, `revoked` or `exhausted` | `200` list of Invitation, newest first (status derived on the server; never the hash) | `NOT_FOUND`, `FORBIDDEN` | `invitations`, `users` | `read` |
 | DELETE | `/workspaces/{workspaceId}/invitations/{invitationId}` | Session | `invitation.revoke` | — | `204`; sets `revoked_at` and `revoked_by` once (revoking again is `204` and changes nothing). People who already joined stay. Audited (`invitation.revoked`) | `NOT_FOUND`, `FORBIDDEN` | `invitations`, `audit_log` | `admin` |
 | POST | `/invitations/preview` | Session | `invitation.preview` | `{ "token": "FAKE-INVITE-CREDENTIAL" }` | `200 { "data": { "workspace": { "id", "name" }, "organization": { "name" }, "role": "member", "alreadyMember": false } }`. Consumes no use | `INVITATION_INVALID` | `invitations`, `workspaces`, `organizations`, `workspace_members` | `invite` (per user and per IP) |
-| POST | `/invitations/accept` | Session | `invitation.accept` | `{ "token": "FAKE-INVITE-CREDENTIAL" }` | `200 { "data": WorkspaceDetail }`. One transaction, in this order: resolve by hash → lock the workspace row → already a member? → member cap? → consume one use (the conditional `UPDATE` of SCHEMA §4.9) → organization membership (role `member`) if missing → workspace membership with `invited_by` and `invitation_id` → audit `invitation.accepted` and `workspace.member.joined`. A refusal rolls back, so it consumes no use | `INVITATION_INVALID`, `ALREADY_MEMBER` (`details.workspaceId`), `LIMIT_REACHED` (500 members per workspace) | `invitations`, `organization_members`, `workspace_members`, `audit_log` | `invite` (per user and per IP) |
+| POST | `/invitations/accept` | Session | `invitation.accept` | `{ "token": "FAKE-INVITE-CREDENTIAL" }` | `200 { "data": WorkspaceDetail }`. One transaction, in this order: resolve by hash → lock the workspace row → already a member? → member cap? → for a guest invitation, at least one granted channel still live and unarchived? → consume one use (the conditional `UPDATE` of SCHEMA §4.9) → organization membership (role `member`) if missing → workspace membership with `invited_by` and `invitation_id` → conversation memberships (members: the default channel; guests: the remaining granted channels), at the head → audit `invitation.accepted` and `workspace.member.joined`. A refusal rolls back, so it consumes no use. Events after commit: `member.joined`, `workspace.joined`, `conversation.member_added`, `conversation.joined` | `INVITATION_INVALID`, `ALREADY_MEMBER` (`details.workspaceId`), `LIMIT_REACHED` (500 members per workspace) | `invitations`, `invitation_channels`, `organization_members`, `workspace_members`, `conversations`, `conversation_members`, `audit_log` | `invite` (per user and per IP) |
 
 ```jsonc
 // Invitation
-{ "id": "uuid", "role": "member", "channelIds": [], "status": "active",
+{ "id": "uuid", "role": "guest", "channelIds": ["uuid"], "status": "active",
   "expiresAt": "…", "maxUses": 1, "useCount": 0, "revokedAt": null,
   "createdBy": "uuid", "createdByName": "Mei Tanaka", "createdAt": "…" }
 ```
@@ -315,11 +324,11 @@ successful join, after an invalid response and on sign-out.
 
 | Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
 |---|---|---|---|---|---|---|---|---|
-| GET | `/workspaces/{workspaceId}/conversations` | Session | `workspace.read` | unpaged (limit 500 memberships per user per workspace) | `200 { "data": [ConversationSummary] }` — every conversation the caller is a member of, with unread and mention counts. This is also the "heads" list used after reconnect | `NOT_FOUND` | `conversation_members`, `conversations`, `messages`, `notifications` | `read` |
+| GET | `/workspaces/{workspaceId}/conversations` | Session | `workspace.read` | unpaged (limit 500 memberships per user per workspace) | `200 { "data": [ConversationSummary] }` — every conversation the caller is a member of, with exact unread and mention counts (not capped by the server; clients show "99+"). This is also the "heads" list used after reconnect | `NOT_FOUND` | `conversation_members`, `conversations`, `messages`, `message_mentions` | `read` |
 | GET | `/workspaces/{workspaceId}/channels` | Session | `channel.browse` | cursor; `query?` name prefix | `200` list of `{ "conversation": Conversation, "isMember": true, "memberCount": 14 }` for public channels | `NOT_FOUND`, `FORBIDDEN` | `conversations`, `conversation_members` | `read` |
 | POST | `/workspaces/{workspaceId}/channels` | Session | `channel.create` | `{ "name": "launch", "visibility": "private", "topic"?: "…", "memberIds"?: ["uuid"] }` | `201 { "data": Conversation }` — creator is added as a member | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN`, `LIMIT_REACHED` | `conversations`, `conversation_members`, `workspace_members`, `audit_log` | `write` |
-| POST | `/workspaces/{workspaceId}/dms` | Session | `dm.create` | `{ "userIds": ["uuid"] }` — 1 ID creates a `dm`, 2–8 a `group_dm` | `201 { "data": Conversation }`, or `200` with the existing conversation for the same participant set. In the `200` case the missing membership row of every participant who is a current workspace member, the caller included, is restored with `lastReadSequence` set to the current head (SCHEMA §4.12) | `NOT_FOUND` (a listed user is not a current workspace member), `FORBIDDEN` | `conversations`, `conversation_members`, `workspace_members` | `write` |
-| GET | `/conversations/{conversationId}` | Session | `conversation.read` | — | `200 { "data": { "conversation": Conversation, "isMember": true, "lastReadSequence": 400 } }` | `NOT_FOUND` | `conversations`, `conversation_members`, `workspace_members` | `read` |
+| POST | `/workspaces/{workspaceId}/dms` | Session | `dm.create` | `{ "userIds": ["uuid"] }` — the other participants, not the caller: 1 ID creates a `dm`, 2–8 a `group_dm` | `201 { "data": Conversation }`, or `200` with the existing conversation for the same participant set. In the `200` case the missing membership row of every participant who is a current workspace member, the caller included, is restored with `lastReadSequence` set to the current head (SCHEMA §4.12) | `NOT_FOUND` (a listed user is not a current workspace member), `FORBIDDEN`, `VALIDATION_FAILED` (the caller is listed) | `conversations`, `conversation_members`, `workspace_members` | `write` |
+| GET | `/conversations/{conversationId}` | Session | `conversation.read` | — | `200 { "data": { "conversation": Conversation, "isMember": true, "lastReadSequence": 400 } }`; `lastReadSequence` is `null` when a non-member previews a public channel | `NOT_FOUND` | `conversations`, `conversation_members`, `workspace_members` | `read` |
 | PATCH | `/conversations/{conversationId}` | Session | `channel.update` | `{ "name"?, "topic"?, "visibility"? }` — `visibility` may change from public to private only | `200 { "data": Conversation }` | `NOT_FOUND`, `FORBIDDEN`, `NAME_TAKEN`, `DEFAULT_CHANNEL` | `conversations`, `audit_log` | `write` |
 | POST | `/conversations/{conversationId}/archive` | Session | `channel.archive` | — | `200 { "data": Conversation }` | `NOT_FOUND`, `FORBIDDEN`, `DEFAULT_CHANNEL` | `conversations`, `audit_log` | `write` |
 | POST | `/conversations/{conversationId}/unarchive` | Session | `channel.archive` | — | `200 { "data": Conversation }` | `NOT_FOUND`, `FORBIDDEN` | `conversations`, `audit_log` | `write` |
@@ -334,7 +343,7 @@ successful join, after an invalid response and on sign-out.
 
 | Method | Path | Auth | Permission | Request | Response | Errors | Tables | Rate limit |
 |---|---|---|---|---|---|---|---|---|
-| GET | `/conversations/{conversationId}/messages` | Session | `conversation.read` | `before?` (sequence, exclusive), `limit` (default 50, max 100). Without `before`: the newest page | `200 { "data": [Message], "page": { "hasMore": true }, "lastSequence": 418 }` — ordered by `sequence` descending; includes tombstones | `NOT_FOUND` | `messages`, `message_mentions`, `conversations`, `conversation_members` | `read` |
+| GET | `/conversations/{conversationId}/messages` | Session | `conversation.read` | `before?` or `after?` (sequence, exclusive; not both), `limit` (default 50, max 100). Without either: the newest page | `200 { "data": [Message], "page": { "hasMore": true }, "lastSequence": 418 }` — ordered by `sequence` descending (`after`: ascending, for reading forward from a position); includes tombstones | `NOT_FOUND` | `messages`, `message_mentions`, `conversations`, `conversation_members` | `read` |
 | GET | `/conversations/{conversationId}/sync` | Session | `conversation.read` | `after` (sequence, required), `limit` (default 200, max 200) | `200 { "data": [Message], "lastSequence": 418, "hasMore": false }` — every message whose `updatedSequence > after`, ordered by `updatedSequence` ascending: new messages, edits and tombstones. The client upserts by `id` and repeats while `hasMore` | `NOT_FOUND`, `SYNC_RESET_REQUIRED` (when `lastSequence − after > 2000`) | `messages`, `message_mentions`, `conversations`, `conversation_members` | `read` |
 | POST | `/conversations/{conversationId}/messages` | Session | `message.send` | `{ "clientMessageId": "uuid", "body": "Ship it" }` — body 1–4,000 chars after trimming | `201 { "data": Message }`; `200 { "data": Message }` with the original message when `clientMessageId` was already used by the caller in this conversation | `NOT_FOUND`, `FORBIDDEN`, `CONVERSATION_ARCHIVED` | `conversations`, `conversation_members`, `messages`, `message_mentions` | `message` |
 | PATCH | `/conversations/{conversationId}/messages/{messageId}` | Session | `message.edit` | `{ "body": "Ship it tomorrow" }` | `200 { "data": Message }` with a new `updatedSequence` and `editedAt` | `NOT_FOUND`, `FORBIDDEN`, `CONVERSATION_ARCHIVED` | `conversations`, `messages`, `message_mentions`, `notifications` | `message` |
@@ -344,20 +353,27 @@ successful join, after an invalid response and on sign-out.
 Write path, common to send, edit and delete (one transaction, see
 [ADR 0009](../adr/0009-message-ordering.md)):
 
-1. Authorize.
-2. `UPDATE conversations SET last_sequence = last_sequence + 1 … RETURNING last_sequence` (locks the conversation row).
-3. Insert or update the `messages` row with that value as `updated_sequence`
-   (and as `sequence` on insert). On insert, a unique violation on the
-   idempotency key rolls back and returns the existing row.
-4. Replace `message_mentions` with the validated mention set. On send, also
-   advance the author's `last_read_sequence`.
-5. Enqueue the `mentions.fanout` job in the same transaction when mentions were added.
-6. Commit, then publish the event to Redis. A failed publish enqueues a
-   `realtime.republish` job.
+1. `SELECT … FROM conversations WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`
+   — the only lock a write takes (ARCHITECTURE §8.1).
+2. Authorize under that lock (`@syncspace/authz`: membership, archived,
+   authorship).
+3. Send only: look up `(conversation_id, author_id, client_message_id)`; if
+   found, return it (`200`) without taking a sequence. Edit with an
+   unchanged body: return the message unchanged.
+4. `UPDATE conversations SET last_sequence = last_sequence + 1 (, last_message_sequence, last_message_at on send) … RETURNING last_sequence`.
+5. Insert or update the `messages` row with that value as `updated_sequence`
+   (and as `sequence` on insert).
+6. Replace `message_mentions` with the validated mention set (a tombstone
+   has none). On send, also advance the author's `last_read_sequence`.
+7. Commit, then publish the event to Redis (`message.created`,
+   `message.updated` or `message.deleted` with `seq` = `updatedSequence`). A
+   failed publish enqueues a `realtime.republish` job; the request still
+   succeeds. The `mentions.fanout` job arrives with notifications in M5.
 
-Mentions are written in the body as `<@userId>`. The server keeps only tokens
-that name a user with `conversation.read` on the conversation; other tokens stay
-in the body as text and notify nobody.
+Mentions are written in the body as `<@userId>`. The server stores only
+tokens that name a current member of the conversation other than the author
+(at most 50); other tokens stay in the body as text and notify nobody.
+Previewers of a public channel are not members and are not stored.
 
 ### 4.7 Documents
 

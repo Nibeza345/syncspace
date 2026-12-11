@@ -1,8 +1,8 @@
 import { closeRedisClient, createRedisClient, pingRedis } from "@syncspace/bus";
 import { loadDotEnvIfPresent, loadEnvOrExit, workerEnvSchema } from "@syncspace/config";
-import { purgeOldInvitations } from "@syncspace/core";
+import { purgeOldInvitations, republishConversationChanges } from "@syncspace/core";
 import { closePool, createDatabase, createPool, pingDatabase } from "@syncspace/db";
-import { createJobsClient, QUEUES, registerSchedules } from "@syncspace/jobs";
+import { createJobsClient, parseRepublishJob, QUEUES, registerSchedules } from "@syncspace/jobs";
 import {
   closeServer,
   createHealthServer,
@@ -69,6 +69,32 @@ async function startJobs(): Promise<void> {
   await jobs.work(QUEUES.invitationsPurge, async () => {
     const deleted = await purgeOldInvitations(db);
     logger.info({ queue: QUEUES.invitationsPurge, deleted }, "old invitations purged");
+  });
+  // Re-publishes, from current database state, the changes whose publish to
+  // Redis failed after commit. A failure throws, so pg-boss retries with the
+  // queue's backoff. Subscribers deduplicate by sequence.
+  await jobs.work(QUEUES.realtimeRepublish, async (batch) => {
+    for (const job of batch) {
+      const data = parseRepublishJob(job.data);
+      if (data === null) {
+        logger.warn({ queue: QUEUES.realtimeRepublish, jobId: job.id }, "malformed job dropped");
+        continue;
+      }
+      const published = await republishConversationChanges(
+        db,
+        (channel, message) => redis.publish(channel, message),
+        data,
+      );
+      logger.info(
+        {
+          queue: QUEUES.realtimeRepublish,
+          jobId: job.id,
+          conversationId: data.conversationId,
+          published,
+        },
+        "changes republished",
+      );
+    }
   });
   await registerSchedules(jobs);
   logger.info({ queue: QUEUES.invitationsPurge }, "schedules registered");

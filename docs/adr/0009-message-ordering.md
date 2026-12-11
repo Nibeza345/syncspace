@@ -55,6 +55,13 @@ client also needs a cheap, exact way to know whether it has missed anything.
   computed by counting messages after the read position (an index-only range
   scan capped at 100), not by subtraction;
   `conversations.last_message_sequence` gives an O(1) "anything unread?" test.
+  *Implementation note (M3a, 2026-12-11):* the server returns the exact
+  count without a cap, still by an index-only range scan
+  (`messages_conversation_sequence_key … INCLUDE (author_id, deleted_at)`),
+  and clients display more than 99 as "99+" (FR-041). The decision —
+  counting rows, not subtracting sequences — is unchanged; the cap moved to
+  display only. A conversation with a very large unread backlog costs a
+  longer scan; that is accepted for the MVP's sizes.
 - A resync range larger than 2,000 changes returns `SYNC_RESET_REQUIRED`; the
   client discards its cache for that conversation and loads the newest page.
 - Events are published to Redis **after commit**; a failed publish is retried

@@ -1,9 +1,15 @@
 import type { Database } from "@syncspace/db";
+import type { EventPublisher } from "./events.js";
 
-/** What every service call receives: the database and the authenticated caller. */
+/**
+ * What every service call receives: the database, the authenticated caller
+ * and where to publish events after a commit. Without `events` nothing is
+ * published (tests of services that do not look at events).
+ */
 export interface ServiceContext {
   db: Database;
   actor: { userId: string };
+  events?: EventPublisher;
 }
 
 /** Opaque keyset cursors (API.md §1.2): base64url of the last key. */

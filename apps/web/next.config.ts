@@ -8,7 +8,7 @@ const config: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
   // Server-only drivers stay as Node modules instead of being bundled.
-  serverExternalPackages: ["pg", "pino", "ioredis"],
+  serverExternalPackages: ["pg", "pino", "ioredis", "pg-boss"],
 };
 
 export default config;

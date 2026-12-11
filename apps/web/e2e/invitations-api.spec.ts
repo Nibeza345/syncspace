@@ -77,13 +77,13 @@ test.describe("invitations API (API.md §4.4)", () => {
     );
   });
 
-  test("guests cannot be invited yet; uses and expiry are bounded", async () => {
+  test("guest invitations need channels; uses and expiry are bounded", async () => {
     const owner = await signedInUser("inv-guest");
     const tenant = await createTenant(owner.client);
     const url = `/api/v1/workspaces/${tenant.workspaceId}/invitations`;
     const guest = await owner.client.post(url, { data: { role: "guest" } });
     expect(guest.status()).toBe(422);
-    expect((await guest.json()).error.details.fields.role).toMatch(/arrive with channels/);
+    expect((await guest.json()).error.details.fields.channelIds).toMatch(/at least one channel/);
     for (const body of [
       { role: "admin" },
       { role: "member", maxUses: 0 },
@@ -91,6 +91,8 @@ test.describe("invitations API (API.md §4.4)", () => {
       { role: "member", expiresInHours: 0 },
       { role: "member", expiresInHours: 721 },
       { role: "member", channelIds: [] },
+      { role: "guest", channelIds: [] },
+      { role: "guest", channelIds: ["0193a5b2-7c1e-7a10-9f6b-0000deadbeef"] },
     ]) {
       expect((await owner.client.post(url, { data: body })).status(), JSON.stringify(body)).toBe(
         422,
@@ -184,5 +186,47 @@ test.describe("invitations API (API.md §4.4)", () => {
     }
     expect(statuses.slice(0, 10).every((s) => s === 410)).toBe(true);
     expect(statuses[10]).toBe(429);
+  });
+});
+
+test.describe("guest invitations (FR-014)", () => {
+  test("a guest joins only the granted channels and cannot see others", async () => {
+    const owner = await signedInUser("guest-owner");
+    const tenant = await createTenant(owner.client);
+    const channel = async (name: string, visibility: "public" | "private") =>
+      (
+        await (
+          await owner.client.post(`/api/v1/workspaces/${tenant.workspaceId}/channels`, {
+            data: { name, visibility },
+          })
+        ).json()
+      ).data.id as string;
+    const granted = await channel("for-guests", "private");
+    const open = await channel("everyone", "public");
+    const { credential } = await invite(owner.client, tenant.workspaceId, {
+      role: "guest",
+      channelIds: [granted],
+    });
+    const listed = await owner.client.get(`/api/v1/workspaces/${tenant.workspaceId}/invitations`);
+    expect((await listed.json()).data[0]).toMatchObject({ role: "guest", channelIds: [granted] });
+
+    const guest = await signedInUser("guest-joiner");
+    const accepted = await guest.client.post("/api/v1/invitations/accept", {
+      data: { token: credential },
+    });
+    expect(accepted.status()).toBe(200);
+    const mine = await guest.client.get(`/api/v1/workspaces/${tenant.workspaceId}/conversations`);
+    expect(mine.status()).toBe(200);
+    expect(
+      (await mine.json()).data.map((s: { conversation: { id: string } }) => s.conversation.id),
+    ).toEqual([granted]);
+    expect((await guest.client.get(`/api/v1/conversations/${open}`)).status()).toBe(404);
+    expect(
+      (await guest.client.get(`/api/v1/workspaces/${tenant.workspaceId}/channels`)).status(),
+    ).toBe(403);
+    const sent = await guest.client.post(`/api/v1/conversations/${granted}/messages`, {
+      data: { clientMessageId: "0193a5b2-7c1e-7a10-9f6b-00000000c0de", body: "Hello from a guest" },
+    });
+    expect(sent.status()).toBe(201);
   });
 });

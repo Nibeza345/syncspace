@@ -1,5 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
-import { canSelf, checkWorkspace, type WorkspaceFacts } from "@syncspace/authz";
+import {
+  canSelf,
+  checkConversation,
+  checkWorkspace,
+  joinsDefaultChannel,
+  type WorkspaceFacts,
+} from "@syncspace/authz";
 import type {
   CreateInvitationRequest,
   Invitation,
@@ -18,7 +24,11 @@ import {
   getInvitation,
   getWorkspaceMemberRole,
   insertInvitation,
+  insertInvitationChannels,
   insertWorkspaceMember,
+  invitationChannelIds,
+  liveUnarchivedChannels,
+  lockConversations,
   type InvitationRow,
   listInvitations as listInvitationRows,
   lockWorkspace,
@@ -29,8 +39,10 @@ import {
 } from "@syncspace/db";
 import { type ServiceContext, decodeCursor, pageOf } from "../context.js";
 import { DomainError, denial, notFound } from "../errors.js";
+import { transactionWithEvents } from "../events.js";
+import { joinDefaultChannel, joinGrantedChannels } from "../messaging/membership.js";
 import { recordAudit } from "./audit.js";
-import { workspaceView } from "./workspaces.js";
+import { announceJoined, workspaceView } from "./workspaces.js";
 
 /**
  * Invitations (API.md §4.4, THREAT_MODEL §5.3). The credential is 32 random
@@ -86,11 +98,11 @@ async function lock(tx: Transaction, workspaceId: string): Promise<void> {
   if (!(await lockWorkspace(tx, workspaceId))) throw notFound();
 }
 
-function invitationView(row: InvitationRow): Invitation {
+function invitationView(row: InvitationRow, channelIds: readonly string[]): Invitation {
   return {
     id: row.id,
     role: row.role,
-    channelIds: [],
+    channelIds: [...channelIds],
     status: row.status,
     expiresAt: row.expiresAt.toISOString(),
     maxUses: row.maxUses,
@@ -125,6 +137,10 @@ export async function createInvitation(
         },
       );
     }
+    const channelIds = [...(input.channelIds ?? [])].sort();
+    if (!joinsDefaultChannel(input.role)) {
+      await assertGrantableChannels(tx, ctx, workspaceId, channelIds);
+    }
     const { credential, hash } = createCredential();
     const id = newId();
     const expiresAt = new Date(Date.now() + input.expiresInHours * 3_600_000);
@@ -137,6 +153,7 @@ export async function createInvitation(
       expiresAt,
       maxUses: input.maxUses,
     });
+    await insertInvitationChannels(tx, workspaceId, id, channelIds);
     // No credential and no hash in the audit entry.
     await recordAudit(tx, {
       organizationId: facts.organizationId,
@@ -145,15 +162,52 @@ export async function createInvitation(
       action: "invitation.created",
       targetType: "invitation",
       targetId: id,
-      metadata: { role: input.role, maxUses: input.maxUses, expiresAt: expiresAt.toISOString() },
+      metadata: {
+        role: input.role,
+        maxUses: input.maxUses,
+        expiresAt: expiresAt.toISOString(),
+        ...(channelIds.length > 0 ? { channelIds } : {}),
+      },
     });
     const row = await getInvitation(tx, workspaceId, id);
     if (row === null) throw new Error("invitation insert not visible");
     return {
-      invitation: invitationView(row),
+      invitation: invitationView(row, channelIds),
       url: `${appOrigin.replace(/\/$/, "")}/invite#${credential}`,
     };
   });
+}
+
+/**
+ * A guest invitation's channels must each be a live, unarchived channel of
+ * this workspace that the inviter may add members to (`channel.member.add`).
+ * Any other ID answers 422 on `channelIds`, without saying which rule failed,
+ * so a private channel's existence is not revealed.
+ * LOCK ORDER: workspace (held) → conversations ascending.
+ */
+async function assertGrantableChannels(
+  tx: Transaction,
+  ctx: ServiceContext,
+  workspaceId: string,
+  channelIds: readonly string[],
+): Promise<void> {
+  const rejected = () =>
+    new DomainError("VALIDATION_FAILED", "Choose channels you can add people to.", {
+      fields: { channelIds: "Choose channels you can add people to." },
+    });
+  if (channelIds.length === 0) throw rejected();
+  const locked = await lockConversations(tx, workspaceId, channelIds);
+  const usable = new Set(
+    locked.filter((row) => row.kind === "channel" && row.archivedAt === null).map((row) => row.id),
+  );
+  for (const conversationId of channelIds) {
+    if (!usable.has(conversationId)) throw rejected();
+    const decision = await checkConversation(tx, ctx.actor, "channel.member.add", {
+      workspaceId,
+      conversationId,
+    });
+    if (!decision.allowed) throw rejected();
+  }
 }
 
 export async function listInvitations(
@@ -170,7 +224,15 @@ export async function listInvitations(
     status: query.status,
   });
   const page = pageOf(rows, query.limit, (row) => row.id);
-  return { data: page.items.map(invitationView), nextCursor: page.nextCursor };
+  const grants = await invitationChannelIds(
+    ctx.db,
+    workspaceId,
+    page.items.map((row) => row.id),
+  );
+  return {
+    data: page.items.map((row) => invitationView(row, grants.get(row.id) ?? [])),
+    nextCursor: page.nextCursor,
+  };
 }
 
 /**
@@ -227,9 +289,12 @@ export async function previewInvitation(
 /**
  * `invitation.accept`, in one transaction (PROJECT_STATUS records the
  * order): resolve by hash → lock the workspace row → already a member? →
- * member cap? → consume one use with the conditional UPDATE → organization
- * membership if missing → workspace membership → two audit entries.
- * A refusal at any step rolls back, so no use is consumed.
+ * member cap? → a guest invitation still grants a live, unarchived channel?
+ * → consume one use with the conditional UPDATE → organization membership
+ * if missing → workspace membership → conversation memberships (members:
+ * the default channel; guests: their granted channels) → two audit entries.
+ * A refusal at any step rolls back, so no use is consumed. Events are
+ * published after the commit.
  */
 export async function acceptInvitation(
   ctx: ServiceContext,
@@ -239,7 +304,7 @@ export async function acceptInvitation(
   const hash = hashCredential(credential);
   if (hash === null) throw invalid();
   const userId = ctx.actor.userId;
-  return ctx.db.transaction(async (tx) => {
+  return transactionWithEvents(ctx, async (tx, emit) => {
     const invitation = await findUsableInvitation(tx, hash);
     if (invitation === null) throw invalid();
     if (!(await lockWorkspace(tx, invitation.workspaceId))) throw invalid();
@@ -257,6 +322,20 @@ export async function acceptInvitation(
         max: INVITATION_PRODUCT_LIMITS.membersPerWorkspace,
       });
     }
+    // A guest invitation whose channels have all been deleted or archived
+    // grants nothing: refuse it like any other invalid invitation, before a
+    // use is consumed.
+    let grantedChannelIds: string[] = [];
+    if (!joinsDefaultChannel(invitation.role)) {
+      const granted =
+        (await invitationChannelIds(tx, invitation.workspaceId, [invitation.id])).get(
+          invitation.id,
+        ) ?? [];
+      grantedChannelIds = (await liveUnarchivedChannels(tx, invitation.workspaceId, granted)).map(
+        (row) => row.id,
+      );
+      if (grantedChannelIds.length === 0) throw invalid();
+    }
     const consumed = await consumeInvitationUse(tx, hash);
     if (consumed === null) throw invalid();
     await ensureOrganizationMember(tx, {
@@ -271,6 +350,21 @@ export async function acceptInvitation(
       invitedBy: consumed.createdBy,
       invitationId: consumed.id,
     });
+    if (!joinsDefaultChannel(consumed.role)) {
+      const joined = await joinGrantedChannels(tx, emit, {
+        workspaceId: consumed.workspaceId,
+        userId,
+        channelIds: grantedChannelIds,
+        addedBy: consumed.createdBy,
+      });
+      if (joined.length === 0) throw invalid();
+    } else {
+      await joinDefaultChannel(tx, emit, {
+        workspaceId: consumed.workspaceId,
+        userId,
+        addedBy: consumed.createdBy,
+      });
+    }
     await recordAudit(tx, {
       organizationId: invitation.organizationId,
       workspaceId: consumed.workspaceId,
@@ -292,7 +386,10 @@ export async function acceptInvitation(
     const facts = await require(tx, userId, "workspace.read", consumed.workspaceId);
     const row = await findWorkspace(tx, consumed.workspaceId);
     if (row === null || facts.actorRole === null) throw invalid();
-    return workspaceView(row, facts.actorRole, facts);
+    const view = workspaceView(row, facts.actorRole, facts);
+    await announceJoined(tx, emit, consumed.workspaceId, userId);
+    emit({ scope: "user", userId, t: "workspace.joined", d: { workspace: view } });
+    return view;
   });
 }
 

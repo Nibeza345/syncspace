@@ -1,6 +1,8 @@
 import { createRedisClient, RateLimiter, type RedisClient } from "@syncspace/bus";
 import { parseEnv, webEnvSchema, type WebEnv } from "@syncspace/config";
+import { createEventPublisher, type EventPublisher } from "@syncspace/core";
 import { createDatabase, createPool, type Database, type Pool } from "@syncspace/db";
+import { createJobsClient, enqueueRepublish, type JobsClient } from "@syncspace/jobs";
 import { createLogger, type Logger } from "@syncspace/observability";
 
 export interface ServerResources {
@@ -10,6 +12,32 @@ export interface ServerResources {
   db: Database;
   redis: RedisClient;
   rateLimiter: RateLimiter;
+  /** Publishes realtime events after commit (REALTIME_PROTOCOL §4, ADR 0009). */
+  events: EventPublisher;
+}
+
+/**
+ * A send-only pg-boss client, started on first use: the web process only
+ * enqueues `realtime.republish` when a publish to Redis fails.
+ */
+function lazyJobs(env: WebEnv): () => Promise<JobsClient> {
+  let started: Promise<JobsClient> | undefined;
+  return () => {
+    started ??= (async () => {
+      const jobs = createJobsClient({
+        connectionString: env.DATABASE_URL,
+        applicationName: "web",
+        max: 2,
+        sendOnly: true,
+      });
+      await jobs.start();
+      return jobs;
+    })().catch((error: unknown) => {
+      started = undefined;
+      throw error;
+    });
+    return started;
+  };
 }
 
 // Kept on globalThis so that development hot reloads reuse one pool and one
@@ -40,7 +68,15 @@ export function getServerResources(): ServerResources {
       },
     });
     const db = createDatabase(pool);
-    globalStore.__syncspaceResources = { env, logger, pool, db, redis, rateLimiter };
+    const jobs = lazyJobs(env);
+    const events = createEventPublisher({
+      publish: async (channel, message) => {
+        await redis.publish(channel, message);
+      },
+      enqueueRepublish: async (job) => enqueueRepublish(await jobs(), job),
+      onError: (error, context) => logger.warn({ err: error, ...context }, "event publish failed"),
+    });
+    globalStore.__syncspaceResources = { env, logger, pool, db, redis, rateLimiter, events };
   }
   return globalStore.__syncspaceResources;
 }

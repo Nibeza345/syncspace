@@ -31,7 +31,7 @@ export interface ApiResult {
 }
 
 export interface ApiRouteOptions<P extends string> {
-  rateLimit: Extract<RateLimitName, "read" | "write" | "admin" | "invite">;
+  rateLimit: Extract<RateLimitName, "read" | "write" | "admin" | "invite" | "message">;
   /** Also count the class per client IP (API §6: `invite` is per IP and per user). */
   perIp?: boolean;
   /** Path parameters; each must be a UUID, or the answer is 404 like any unknown ID. */
@@ -75,6 +75,7 @@ export function apiRoute<P extends string = never>(
       const service: ServiceContext = {
         db: getServerResources().db,
         actor: { userId: current.user.id },
+        events: getServerResources().events,
       };
       const result = await handler({ request, requestId, current, params, service });
       const headers = new Headers(rateHeaders);
